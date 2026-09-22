@@ -13,6 +13,13 @@ def test_health_and_metrics_are_read_only():
         assert "eventSequence" in metrics.json()
 
 
+def test_live_snapshot_fails_closed_without_verified_brain():
+    with TestClient(app) as client:
+        response = client.get("/v1/live/snapshot")
+    assert response.status_code == 503
+    assert response.json()["detail"]["status"] == "offline"
+
+
 def test_websocket_reports_offline_without_verified_brain():
     with TestClient(app) as client:
         with client.websocket_connect("/v1/live/ws", headers={"origin": "http://localhost:3000"}) as socket:

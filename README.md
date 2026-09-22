@@ -39,12 +39,12 @@ The WebGL scene ships real, license-tracked assets in `public/models/`: the
 CC-BY Spy Fly body, the CC0 Poker Pack table/card/chip meshes, and a CC0
 Kenney chair mesh from OpenGameArt. The
 six avatars wrap that body with insect-only articulated forelegs that reach
-for cards and chips on action beats. Set `NEXT_PUBLIC_FLY_GLTF_URL` to replace the bundled fly with a
-production GLB; if the browser has no WebGL support (or the probe fails), the
-deterministic CSS table remains available. Set
-`NEXT_PUBLIC_ENABLE_WEBGL_SCENE=false` to force CSS-only mode for constrained
-devices. See `public/models/CREDITS.md` and `ATTRIBUTIONS.md` before
-redistributing the build.
+for cards and chips on action beats. Set `NEXT_PUBLIC_FLY_GLTF_URL` only when
+substituting another verified, license-compatible production GLB. WebGL is the
+required presentation path; unsupported or unrecoverable contexts show an
+explicit error state rather than an invented replacement scene. See
+`public/models/CREDITS.md` and `ATTRIBUTIONS.md` before redistributing the
+build.
 
 The app shows an explicit asleep/offline state when the API is unavailable and
 can load the latest recorded replay. The production adapter boundary is in `services/api/flypoker/brain_adapter.py`;

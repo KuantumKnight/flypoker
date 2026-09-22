@@ -1,7 +1,7 @@
 "use client";
 
 import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
-import { Float, OrbitControls, PerspectiveCamera, Sparkles, useGLTF } from "@react-three/drei";
+import { OrbitControls, PerspectiveCamera, Sparkles, useGLTF } from "@react-three/drei";
 import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import * as THREE from "three";
 import { MTLLoader } from "three/examples/jsm/loaders/MTLLoader.js";
@@ -290,71 +290,6 @@ function GltfFlyAvatar({ url, player, active, reducedMotion }: { url: string; pl
     <primitive object={instance} position={[fit.offset.x, fit.offset.y, fit.offset.z]} />
     <InsectCardHands player={player} active={active} reducedMotion={reducedMotion} />
     <pointLight position={[0.5, 0.45, 0]} color={player.accent} intensity={active ? 0.8 : 0.18 + player.activity * 0.5} distance={1.4} />
-  </group>;
-}
-
-function ProceduralFlyAvatar({ player, active, reducedMotion }: { player: FlyPlayer; active: boolean; reducedMotion: boolean }) {
-  const group = useRef<THREE.Group>(null);
-  const seat = seatPosition(player.seat);
-  const [seatX, seatY, seatZ, seatRotation] = seat;
-  useFrame(({ clock }) => {
-    if (!group.current || reducedMotion) return;
-    const pulse = active ? Math.sin(clock.elapsedTime * 5.6) * 0.045 : Math.sin(clock.elapsedTime * 1.6 + player.seat) * 0.012;
-    group.current.position.y = seatY + pulse;
-    group.current.rotation.y = Math.sin(clock.elapsedTime * 0.4 + player.seat) * 0.04;
-    // Small insect-scale tells keep the characters readable without adding
-    // humanoid gestures or costume-like animation.
-    const phase = clock.elapsedTime;
-    if (player.id === "vesper") group.current.rotation.z = Math.sin(phase * 1.8) * 0.035;
-    if (player.id === "sugar") group.current.rotation.z = Math.sin(phase * 12) * 0.018;
-    if (player.id === "knuckles") group.current.position.x = seatX + Math.sin(phase * 5.4) * 0.012;
-    if (player.id === "velvet") group.current.rotation.x = Math.sin(phase * 0.75) * 0.022;
-    if (player.id === "static") group.current.rotation.z = Math.sin(phase * 18) * 0.012;
-    if (player.id === "hex") group.current.rotation.z = 0;
-  });
-  return <group ref={group} position={[seatX, seatY, seatZ]} rotation={[0, seatRotation, 0]}>
-    <Float speed={active ? 2.1 : 0.8} rotationIntensity={active ? 0.16 : 0.025} floatIntensity={active ? 0.16 : 0.04} enabled={!reducedMotion}>
-      <group scale={active ? 1.08 : 1}>
-        <mesh castShadow position={[0, 0.36, 0]} scale={[0.5, 0.25, 0.24]}><sphereGeometry args={[1, 24, 16]} /><meshStandardMaterial color="#191d19" roughness={0.46} metalness={0.46} /></mesh>
-        <mesh castShadow position={[0.36, 0.39, 0]} scale={[0.28, 0.2, 0.19]}><sphereGeometry args={[1, 22, 14]} /><meshStandardMaterial color="#252923" roughness={0.42} metalness={0.42} /></mesh>
-        <mesh castShadow position={[-0.45, 0.3, 0]} scale={[0.34, 0.16, 0.17]}><sphereGeometry args={[1, 20, 14]} /><meshStandardMaterial color="#111511" roughness={0.5} metalness={0.35} /></mesh>
-        <mesh position={[-0.4, 0.33, 0.16]} rotation={[0, 0.2, 0]}><torusGeometry args={[0.12, 0.018, 8, 20, Math.PI * (0.55 + (player.seat % 3) * 0.12)]} /><meshStandardMaterial color={player.accent} roughness={0.52} metalness={0.3} /></mesh>
-        <IdentifierMark id={player.id} accent={player.accent} />
-        <InsectLegs accent={player.accent} />
-        <InsectCardHands player={player} active={active} reducedMotion={reducedMotion} />
-        <mesh position={[0.43, 0.43, 0.16]}><sphereGeometry args={[0.045, 12, 8]} /><meshBasicMaterial color={player.accent} /></mesh>
-        <mesh position={[0.43, 0.43, -0.16]}><sphereGeometry args={[0.045, 12, 8]} /><meshBasicMaterial color={player.accent} /></mesh>
-        <mesh position={[-0.07, 0.5, 0.2]} rotation={[0.1, 0.15, 0.15]}><planeGeometry args={[0.72, 0.27]} /><meshPhysicalMaterial color="#9ee8d3" transparent opacity={0.19} roughness={0.25} transmission={0.1} side={THREE.DoubleSide} /></mesh>
-        <mesh position={[-0.07, 0.5, -0.2]} rotation={[-0.1, 0.15, -0.15]}><planeGeometry args={[0.72, 0.27]} /><meshPhysicalMaterial color="#9ee8d3" transparent opacity={0.15} roughness={0.25} transmission={0.1} side={THREE.DoubleSide} /></mesh>
-        <mesh position={[0.56, 0.51, 0.12]} rotation={[0, 0, -0.46]}><cylinderGeometry args={[0.012, 0.012, 0.3, 8]} /><meshStandardMaterial color={player.accent} /></mesh>
-        <mesh position={[0.56, 0.51, -0.12]} rotation={[0, 0, -0.46]}><cylinderGeometry args={[0.012, 0.012, 0.3, 8]} /><meshStandardMaterial color={player.accent} /></mesh>
-        <pointLight position={[0.5, 0.45, 0]} color={player.accent} intensity={active ? 0.8 : 0.18 + player.activity * 0.5} distance={1.4} />
-      </group>
-    </Float>
-  </group>;
-}
-
-function IdentifierMark({ id, accent }: { id: string; accent: string }) {
-  if (id === "vesper") return <mesh position={[-0.25, 0.37, 0.2]} scale={[0.12, 0.045, 0.025]}><sphereGeometry args={[1, 12, 8]} /><meshBasicMaterial color={accent} /></mesh>;
-  if (id === "sugar") return <mesh position={[-0.18, 0.13, 0.18]} rotation={[Math.PI / 2, 0, 0]}><torusGeometry args={[0.08, 0.014, 8, 16]} /><meshBasicMaterial color={accent} /></mesh>;
-  if (id === "knuckles") return <mesh position={[-0.34, 0.52, 0.2]} rotation={[0, 0.2, 0.05]}><boxGeometry args={[0.14, 0.012, 0.035]} /><meshBasicMaterial color="#0b0e0c" /></mesh>;
-  if (id === "velvet") return <mesh position={[-0.55, 0.16, 0.03]} rotation={[0.1, 0.25, 0.1]}><cylinderGeometry args={[0.006, 0.006, 0.55, 6]} /><meshBasicMaterial color="#e8d6b4" transparent opacity={0.58} /></mesh>;
-  if (id === "static") return <Sparkles count={10} scale={[0.72, 0.4, 0.42]} size={0.45} speed={0.12} opacity={0.42} color={accent} />;
-  return <group><mesh position={[0.47, 0.45, 0.17]}><sphereGeometry args={[0.012, 8, 6]} /><meshBasicMaterial color="#fff8d8" /></mesh><mesh position={[0.47, 0.45, -0.17]}><sphereGeometry args={[0.012, 8, 6]} /><meshBasicMaterial color="#fff8d8" /></mesh></group>;
-}
-
-function InsectLegs({ accent }: { accent: string }) {
-  const legs = [-1, 1].flatMap((side) => [0, 1, 2].map((index) => ({ side, index })));
-  return <group position={[-0.08, 0.19, 0]}>
-    {legs.map(({ side, index }) => {
-      const z = (index - 1) * 0.13;
-      const x = -0.15 + index * 0.1;
-      const angle = side * (0.62 + index * 0.13);
-      return <group key={`${side}-${index}`} position={[x, 0, z]} rotation={[0, side * 0.18, angle]}>
-        <mesh castShadow><cylinderGeometry args={[0.018, 0.014, 0.38, 7]} /><meshStandardMaterial color="#343b32" roughness={0.7} /></mesh>
-        <mesh castShadow position={[0, -0.22, 0]}><cylinderGeometry args={[0.012, 0.008, 0.22, 7]} /><meshStandardMaterial color={accent} roughness={0.55} /></mesh>
-      </group>;
-    })}
   </group>;
 }
 

@@ -16,6 +16,9 @@ work is used with attribution:
   <https://opengameart.org/content/spy-fly>
 - **Poker Pack** by mehrasaur — CC0 table mesh used in the WebGL scene:
   <https://opengameart.org/content/poker-pack>
+- **Furniture Kit** by Kenney — CC0 chair mesh used for the six human-scale
+  seats:
+  <https://opengameart.org/content/furniture-kit>
 
 The connectome and LIF simulation are the scientific source material. Poker
 feature encoding, teacher labels, PCA, linear readouts, personality variants,

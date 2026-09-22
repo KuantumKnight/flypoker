@@ -286,7 +286,8 @@
             "mode": {
               "enum": [
                 "simulated",
-                "flybrain"
+                "flybrain",
+                "offline"
               ],
               "title": "Mode",
               "type": "string"
@@ -503,7 +504,8 @@
         "mode": {
           "enum": [
             "simulated",
-            "flybrain"
+            "flybrain",
+            "offline"
           ],
           "title": "Mode",
           "type": "string"
@@ -931,7 +933,8 @@
             "mode": {
               "enum": [
                 "simulated",
-                "flybrain"
+                "flybrain",
+                "offline"
               ],
               "title": "Mode",
               "type": "string"
@@ -1116,6 +1119,94 @@
       "title": "EventMessage",
       "type": "object"
     },
+    "StatusMessage": {
+      "$defs": {
+        "StatusResponse": {
+          "properties": {
+            "status": {
+              "enum": [
+                "live",
+                "starting",
+                "offline"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "mode": {
+              "enum": [
+                "simulated",
+                "flybrain",
+                "offline"
+              ],
+              "title": "Mode",
+              "type": "string"
+            },
+            "gpu": {
+              "title": "Gpu",
+              "type": "string"
+            },
+            "connected_spectators": {
+              "title": "Connected Spectators",
+              "type": "integer"
+            },
+            "step_latency_ms": {
+              "title": "Step Latency Ms",
+              "type": "number"
+            },
+            "current_hand": {
+              "title": "Current Hand",
+              "type": "integer"
+            },
+            "brain_runtime": {
+              "default": "simulated",
+              "enum": [
+                "simulated",
+                "available",
+                "unavailable"
+              ],
+              "title": "Brain Runtime",
+              "type": "string"
+            },
+            "runtime_note": {
+              "default": "development adapter",
+              "title": "Runtime Note",
+              "type": "string"
+            },
+            "updated_at": {
+              "title": "Updated At",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "mode",
+            "gpu",
+            "connected_spectators",
+            "step_latency_ms",
+            "current_hand"
+          ],
+          "title": "StatusResponse",
+          "type": "object"
+        }
+      },
+      "description": "WebSocket frame sent when no verified live table is available.",
+      "properties": {
+        "kind": {
+          "const": "status",
+          "default": "status",
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/StatusResponse"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "StatusMessage",
+      "type": "object"
+    },
     "StatusResponse": {
       "properties": {
         "status": {
@@ -1130,7 +1221,8 @@
         "mode": {
           "enum": [
             "simulated",
-            "flybrain"
+            "flybrain",
+            "offline"
           ],
           "title": "Mode",
           "type": "string"

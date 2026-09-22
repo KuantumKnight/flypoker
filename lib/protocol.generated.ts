@@ -48,7 +48,7 @@ export interface EventEnvelope {
 
 export interface EventPayload {
   status?: string;
-  mode?: "simulated" | "flybrain";
+  mode?: "simulated" | "flybrain" | "offline";
   reason?: string;
   message?: string;
   tournamentId?: string;

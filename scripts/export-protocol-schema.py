@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services" / "api"))
 
-from flypoker.models import EventEnvelope, EventMessage, EventPayload, FlyProfile, SnapshotMessage, StatusResponse, TableSnapshot  # noqa: E402
+from flypoker.models import EventEnvelope, EventMessage, EventPayload, FlyProfile, SnapshotMessage, StatusMessage, StatusResponse, TableSnapshot  # noqa: E402
 
 
 def main() -> int:
@@ -26,6 +26,7 @@ def main() -> int:
             "EventPayload": TypeAdapter(EventPayload).json_schema(),
             "SnapshotMessage": SnapshotMessage.model_json_schema(),
             "EventMessage": EventMessage.model_json_schema(),
+            "StatusMessage": StatusMessage.model_json_schema(),
             "StatusResponse": StatusResponse.model_json_schema(),
         },
     }
