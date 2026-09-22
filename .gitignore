@@ -13,6 +13,7 @@ __pycache__
 .venv312
 fly-data/
 data/*.db
+data/*.db-*
 data/*.json
 data/*.png
 .env
