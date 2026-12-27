@@ -33,6 +33,9 @@ class EventPayload(TypedDict, total=False):
     board: list[str]
     action: str
     amount: int
+    paid: int
+    dealerSeat: int
+    pots: list[dict[str, int]]
     sizing: str
     pot: int
     stacks: list[int]
@@ -64,6 +67,7 @@ class FlyProfile(BaseModel):
     style: str
     accent: str
     chips: int
+    bet: int = 0
     seat: int
     alive: bool = True
     hole_cards: list[str] = Field(default_factory=list)
@@ -85,6 +89,10 @@ class TableSnapshot(BaseModel):
     street: str
     board: list[str] = Field(default_factory=list)
     pot: int = 0
+    dealer_seat: int | None = None
+    payouts: dict[str, int] = Field(default_factory=dict)
+    pots: list[dict[str, int]] = Field(default_factory=list)
+    payoffs: list[int] = Field(default_factory=list)
     current_actor: str | None = None
     blind_level: int = 0
     blinds: str = "10 / 20"
@@ -122,7 +130,7 @@ class EventMessage(BaseModel):
 
 
 class StatusResponse(BaseModel):
-    status: Literal["live", "starting", "offline"]
+    status: Literal["live", "paused", "starting", "offline"]
     mode: Literal["simulated", "flybrain", "offline"]
     gpu: str
     connected_spectators: int

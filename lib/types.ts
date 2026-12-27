@@ -22,6 +22,7 @@ export type FlyPlayer = {
   style: string;
   accent: string;
   chips: number;
+  bet?: number;
   seat: number;
   alive: boolean;
   hole_cards: string[];
@@ -43,6 +44,10 @@ export type TableSnapshot = {
   street: Street;
   board: string[];
   pot: number;
+  dealer_seat?: number | null;
+  payouts?: Record<string, number>;
+  pots?: Record<string, number>[];
+  payoffs?: number[];
   current_actor: string | null;
   blind_level: number;
   blinds: string;
@@ -78,7 +83,7 @@ export type LiveMessage =
   | { kind: "status"; status: LiveStatus };
 
 export type LiveStatus = {
-  status: "live" | "starting" | "offline";
+  status: "live" | "paused" | "starting" | "offline";
   mode: "flybrain" | "simulated" | "offline";
   runtimeNote?: string;
 };

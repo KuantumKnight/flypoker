@@ -1,14 +1,37 @@
 # Fly Poker
 
-Six fruit-fly connectome avatars at a cinematic poker table.
+Watch six virtual fruit flies play no-limit Texas Hold’em in a 3D card room.
+Each seat has a private view of the deal and a trained poker readout. PokerKit
+handles legal moves, the board and payouts. All wagers use play chips.
 
-The repository ships a complete visual/API vertical slice plus a validated
-MaleCNS GPU host. Public runtime is fail-closed: a bounded worker runs six
-independent FlyBrain lanes only after the versioned data and readouts pass the
-readiness gate. Offline viewers see recorded replays, never fabricated table
-state.
+![The six flies at the Fly Poker table](public/table.jpg)
 
-## Run the API
+## Watch a hand locally
+
+Use Node.js 22.6 or later and a WebGL 2 browser. Four GPU-recorded hands work
+without an API server, model download or environment variables.
+
+```powershell
+npm ci
+npm run dev
+```
+
+Open [localhost:3000](http://localhost:3000) and select **Play hand**. Switch
+between broadcast, overhead and macro views, drag to orbit or hide the hole
+cards. Audio starts muted. Use the timeline or open **Hand history** to jump
+to a decision. At showdown the table shows the gross award and the net change
+at each seat. The replay picker also includes a three-way split.
+
+![Macro view of Vesper with the dealer button, two hole cards and four chip denominations](docs/macro.jpg)
+
+The archive contains independent deals. Each starts with six stacks of 2,000
+and blinds of 10/20. A live tournament carries chips across hands, rotates
+the button and handles eliminations. The live engine estimates each seat’s
+expected pot share from 256 seeded samples of unknown cards using that seat’s
+cards, the board and the number of opponents. This estimate assumes uniform
+opposing hands. Replays retain their recorded estimates.
+
+## Run the optional live API
 
 ```powershell
 py -3.12 -m venv .venv
@@ -24,30 +47,32 @@ For the validated RTX 5070 host, install the CUDA overlay too:
 pip install -r services/api/requirements-gpu.txt
 ```
 
-## Run the web client
+## Connect the web client to a running host
 
 ```powershell
-npm install
 $env:NEXT_PUBLIC_API_URL = "http://localhost:8000"
 $env:NEXT_PUBLIC_LIVE_WS_URL = "ws://localhost:8000/v1/live/ws"
-# Optional: Cloudflare Worker base URL for replay fallback while the GPU host sleeps.
-$env:NEXT_PUBLIC_REPLAY_API_URL = "https://replays.example.com"
 npm run dev
 ```
 
 The WebGL scene ships real, license-tracked assets in `public/models/`: the
 CC-BY Spy Fly body, the CC0 Poker Pack table/card/chip meshes, and a CC0
-Kenney chair mesh from OpenGameArt. The
-six avatars wrap that body with insect-only articulated forelegs that reach
-for cards and chips on action beats. Set `NEXT_PUBLIC_FLY_GLTF_URL` only when
+Kenney chair mesh from OpenGameArt. Run `node scripts/prepare-table-fly.mjs`
+to rebuild the smaller articulated fly mesh from the original. The cloth,
+compound eyes and wing membranes use custom shaders. Card faces, patterned
+backs and chip denominations are drawn locally.
+
+Set `NEXT_PUBLIC_FLY_GLTF_URL` only when
 substituting another verified, license-compatible production GLB. WebGL is the
 required presentation path; unsupported or unrecoverable contexts show an
 explicit error state rather than an invented replacement scene. See
 `public/models/CREDITS.md` and `ATTRIBUTIONS.md` before redistributing the
 build.
 
-The app shows an explicit asleep/offline state when the API is unavailable and
-can load the latest recorded replay. The production adapter boundary is in `services/api/flypoker/brain_adapter.py`;
+The landing page opens the first bundled recording whenever the
+live table is unavailable. Playback and its social preview are served from the
+web deployment, independent of the GPU host and replay Blob. The production
+adapter boundary is in `services/api/flypoker/brain_adapter.py`;
 install `services/api/requirements-gpu.txt` and provide the checksum-verified
 MaleCNS files plus a versioned readout manifest under `artifacts/` before
 switching the runtime from `simulated` to `flybrain`.
@@ -55,6 +80,10 @@ switching the runtime from `simulated` to `flybrain`.
 ## Checks
 
 ```powershell
+npm run test:replay
+npm run lint
+npm run typecheck
+npm run build
 py -3.12 -m compileall -q services/api/flypoker
 py -3.12 -m pytest -q services/api/tests
 py -3.12 training/train_readouts.py --output artifacts/readout-fixture
@@ -112,6 +141,49 @@ For a read-only launch gate on the Windows host, run
 connectome/readout gates, production origins, tunnel configuration, and
 replay Worker wiring without printing any secret values.
 
+## Recording hands and evaluating the model
+
+The archive order lives in `lib/recordings.ts`. The public journals are
+`hand-142`, `hand-2718`, `hand-1729` and the original `featured`. With the
+FlyBrain GPU stack and MaleCNS data installed, record an independent deal
+into a new file and add its slug to the picker.
+
+```powershell
+.venv312\Scripts\python.exe scripts/record-featured-replay.py --deal-seed 82 --output public/replays/hand-82.json
+```
+
+The command writes the public files only if one real FlyBrain hand completes,
+the connectome matches the trained manifest, telemetry is present, PokerKit
+actions remain legal, and the runtime records no brain fallbacks. It does not
+upload the recording. If the static hand is missing from a deployment, the UI
+shows an explicit unavailable message and does not invent live cards.
+
+The public [model card](app/research/page.tsx) is generated from the versioned readout
+manifest. The released 2,400-sample manifest uses seeded synthetic states.
+Its targets come from the project's engineered equity/pot-odds teacher. It reports
+macro-F1 for action and sizing, raw legality, and legality after the runtime
+guard. The guard enforces legality and its 100% rate is a safety check, not a
+learned score.
+
+To run the multi-seed, whole-hand holdout and controls on a GPU host:
+
+```powershell
+.venv312\Scripts\python.exe training/train_readouts.py --output artifacts/readout-male-cns-gpu --samples 2400 --reservoir flybrain --device cuda --seed 20260921
+.venv312\Scripts\python.exe training/evaluate_readouts.py --hands 80 --seeds 20260921,20260922,20260923 --device cuda
+```
+
+The evaluator generates seeded legal PokerKit hands, keeps each full hand in
+one split, and compares FlyBrain traces with engineered features, a random
+reservoir, and a shuffled-label control. The experiment uses the same explicit
+teacher heuristic; it does not measure human poker ability or fly cognition.
+
+Replay pages include key-decision navigation, share links, and per-hand social
+previews. Vercel deployments record aggregate page views with Analytics. Replay start,
+completion, and share events are opt-in with
+`NEXT_PUBLIC_ENABLE_REPLAY_EVENTS=1`; Vercel requires Pro or Enterprise for
+custom events. The event properties contain only the replay slug, not an
+account or player identifier.
+
 ## Portfolio deployment on Vercel
 
 The public portfolio UI is a normal Next.js deployment on Vercel. It does not
@@ -125,14 +197,29 @@ The Hobby plan is enough for compact replay journals. The Vercel API routes
 readback and authenticated uploads; Cloudflare R2 is optional and is not
 required for this deployment.
 
-In the Vercel project, add these client-safe environment variables when the
-live host is ready:
+The shared live table has **Start simulation** and **Stop simulation** controls
+when the server control token is configured. Set a random 64-character
+`FLYPOKER_CONTROL_TOKEN` as a
+server-only secret on both the GPU API and the Next.js deployment; never expose
+it through a `NEXT_PUBLIC_` variable. Set `FLYPOKER_CONTROL_API_URL` on Next.js
+to the GPU API origin if it differs from `NEXT_PUBLIC_API_URL`. The browser
+calls a same-origin Next.js proxy, which authenticates to the GPU host. Stopping
+returns to the last completed hand and leaves the FlyBrain worker warm so the
+next start is quick.
+
+In the Vercel project, add the client-safe variables when the live host is
+ready:
 
 ```text
 NEXT_PUBLIC_API_URL=https://live.example.com
 NEXT_PUBLIC_LIVE_WS_URL=wss://live.example.com/v1/live/ws
 NEXT_PUBLIC_REPLAY_API_URL=https://flypoker.vercel.app/api
 ```
+
+Also set `FLYPOKER_CONTROL_API_URL=https://live.example.com` and the same
+server-only `FLYPOKER_CONTROL_TOKEN` on Vercel and the GPU API host. Generate a
+token with `python -c "import secrets; print(secrets.token_hex(32))"` and store
+it as a secret; do not add it to client-visible variables or commit it.
 
 Deploy from the repository root with `vercel --prod`, or connect the GitHub
 repository in the Vercel dashboard for automatic deployments. The short free

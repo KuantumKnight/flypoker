@@ -1,147 +1,230 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { Pause, Play, RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { TableView } from "./TableView";
+import { chips, replayFrames } from "@/lib/hand";
+import { recordings } from "@/lib/recordings";
+import { track } from "@vercel/analytics";
+import { Copy, Pause, Play, RotateCcw, Share2, SkipForward, SkipBack, List } from "lucide-react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { EventEnvelope, TableSnapshot } from "@/lib/types";
 
-const ReplayScene = dynamic(() => import("@/components/CasinoScene"), { ssr: false });
 
-type ReplayResponse = { slug: string; mode: string; events: EventEnvelope[]; snapshot: TableSnapshot };
+
+type ReplayResponse = {
+  slug: string;
+  mode: string;
+  events: EventEnvelope[];
+  snapshot: TableSnapshot;
+  provenance?: { verified?: boolean; brain_fallbacks?: number; connectome_sha256?: string; readout_manifest_sha256?: string };
+};
+
+const trackReplay = (event: "replay_start" | "replay_complete" | "replay_share", slug: string) => {
+  if (process.env.NEXT_PUBLIC_ENABLE_REPLAY_EVENTS === "1") track(event, { replay: slug });
+};
 
 export default function ReplayClient({ slug }: { slug: string }) {
   const [replay, setReplay] = useState<ReplayResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [cursor, setCursor] = useState(0);
+  const [shareStatus, setShareStatus] = useState("");
+  const [speed, setSpeed] = useState(1);
+  const [started, setStarted] = useState(false);
+  const [completed, setCompleted] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+    setCursor(0);
+    setPlaying(false);
+    setReplay(null);
+    setError(null);
+    setCompleted(false);
+    setStarted(false);
     const candidates = [
+      "/api/replays",
       process.env.NEXT_PUBLIC_API_URL ? `${process.env.NEXT_PUBLIC_API_URL}/v1/replays` : "",
       process.env.NEXT_PUBLIC_REPLAY_API_URL ? `${process.env.NEXT_PUBLIC_REPLAY_API_URL}/replays` : "",
     ].filter((value, index, all): value is string => Boolean(value) && all.indexOf(value) === index);
     const load = async () => {
       let lastError = "Replay unavailable";
+      if (recordings.includes(slug)) {
+        try {
+          const response = await fetch("/replays/" + slug + ".json", { cache: "force-cache" });
+          if (response.ok) {
+            if (!cancelled) setReplay(await response.json() as ReplayResponse);
+            return;
+          }
+          lastError = "The recording is unavailable.";
+        } catch {
+          lastError = "The recording could not be loaded.";
+        }
+      }
       for (const api of candidates) {
         try {
           const response = await fetch(`${api}/${encodeURIComponent(slug)}`);
-          if (response.ok) { setReplay(await response.json() as ReplayResponse); return; }
+          if (response.ok) {
+            if (!cancelled) setReplay(await response.json() as ReplayResponse);
+            return;
+          }
           lastError = `Replay unavailable (${response.status})`;
         } catch (reason) {
           lastError = reason instanceof Error ? reason.message : lastError;
         }
       }
-      setError(lastError);
+      if (!cancelled) setError(lastError);
     };
     void load();
+    return () => { cancelled = true; };
   }, [slug]);
 
-  const events = replay?.events ?? [];
-  const current = events[Math.min(cursor, Math.max(events.length - 1, 0))];
-  const posterBase = process.env.NEXT_PUBLIC_REPLAY_API_URL;
-  const visibleEvents = useMemo(() => events.slice(0, cursor + 1).slice(-9).reverse(), [events, cursor]);
-  const replaySnapshot = useMemo(() => reconstructSnapshot(replay?.snapshot, events.slice(0, cursor + 1)), [replay?.snapshot, events, cursor]);
+  const frames = useMemo(() => replay?.snapshot?.players && Array.isArray(replay.events) ? replayFrames(replay.snapshot, replay.events) : [], [replay]);
+  const frame = frames[cursor];
+  const last = frames.length - 1;
+  const isVerified = replay?.mode === "flybrain" && replay.provenance?.verified === true && replay.provenance.brain_fallbacks === 0;
+  const jump = (index: number) => {
+    setPlaying(false);
+    setCompleted(false);
+    setCursor(Math.min(last, Math.max(0, index)));
+  };
+  const play = () => {
+    if (!started || cursor === last) {
+      setStarted(true);
+      setCompleted(false);
+      trackReplay("replay_start", slug);
+    }
+    if (cursor === last) setCursor(0);
+    setPlaying(value => !value);
+  };
 
   useEffect(() => {
-    if (!playing || cursor >= events.length - 1) {
-      if (cursor >= events.length - 1) setPlaying(false);
+    if (!playing || !frame) return;
+    if (cursor === last) {
+      setPlaying(false);
+      if (!completed) trackReplay("replay_complete", slug);
+      setCompleted(true);
       return;
     }
-    const previous = events[cursor];
-    const next = events[cursor + 1];
-    const recordedDelta = previous && next ? Date.parse(next.serverTime) - Date.parse(previous.serverTime) : 620;
-    const delay = Number.isFinite(recordedDelta) && recordedDelta > 0
-      ? Math.max(180, Math.min(4000, recordedDelta))
-      : 620;
-    const timer = window.setTimeout(() => setCursor((value) => value + 1), delay);
+    const timer = window.setTimeout(() => setCursor(value => value + 1), frame.delay / speed);
     return () => window.clearTimeout(timer);
-  }, [playing, cursor, events.length]);
+  }, [playing, cursor, last, frame, speed, slug, completed]);
 
-  return <section className="replay-player" aria-label="Replay player">
-    {posterBase && replay && <img className="replay-poster" src={`${posterBase}/replays/${encodeURIComponent(replay.slug)}?poster=1`} alt="Generated Fly Poker replay poster" />}
-    {replaySnapshot ? <div className="replay-scene"><ReplayScene players={replaySnapshot.players} currentActor={replaySnapshot.current_actor} lastEvent={current ? readableType(current.type) : undefined} street={replaySnapshot.street} board={replaySnapshot.board} pot={replaySnapshot.pot} reducedMotion /></div> : <div className="replay-scene replay-unavailable"><strong>Replay unavailable</strong><span>The requested event journal was not found.</span></div>}
-    <div className="replay-player-head"><div><span className="panel-kicker">EVENT RECONSTRUCTION / {replay?.mode ?? "LOADING"}</span><strong>{current ? readableType(current.type) : error ?? "Loading event journal…"}</strong></div><span className="mono">{events.length ? `${cursor + 1} / ${events.length}` : "—"}</span></div>
-    <div className="replay-progress"><i style={{ width: `${events.length ? ((cursor + 1) / events.length) * 100 : 0}%` }} /></div>
-    <div className="replay-events">{visibleEvents.length ? visibleEvents.map((event) => <div className={`replay-event ${event.sequence === current?.sequence ? "current" : ""}`} key={`${event.handId}-${event.sequence}`}><span className="mono">{String(event.sequence).padStart(4, "0")}</span><strong>{readableType(event.type)}</strong><span>{event.payload.playerId ? String(event.payload.playerId) : event.payload.street ? String(event.payload.street) : "table"}</span></div>) : <div className="replay-empty">The live host has not uploaded this hand yet. Start the API to generate the first journal.</div>}</div>
-    <div className="replay-actions"><button className="replay-play" onClick={() => setPlaying((value) => !value)} disabled={!events.length}>{playing ? <Pause size={14} /> : <Play size={14} fill="currentColor" />}{playing ? "PAUSE REPLAY" : "PLAY REPLAY"}</button><button className="replay-reset" onClick={() => { setPlaying(false); setCursor(0); }} disabled={!events.length}><RotateCcw size={14} /> RESET</button></div>
-  </section>;
-}
-
-function reconstructSnapshot(base: TableSnapshot | undefined, events: EventEnvelope[]): TableSnapshot | null {
-  if (!base || events.length === 0) return null;
-  const snapshot: TableSnapshot = {
-    ...base,
-    // The API snapshot is the hand's final/current state.  Replays must not
-    // use its mutable stacks/cards as their starting point; the event journal
-    // is authoritative for the visible hand progression.
-    board: [],
-    pot: 0,
-    current_actor: null,
-    street: "intermission",
-    players: (base?.players ?? []).map((player) => ({
-      ...player,
-      chips: 0,
-      alive: true,
-      hole_cards: [],
-      equity: 0,
-      activity: 0,
-      status: "watching",
-    })),
+  const shareReplay = async () => {
+    const url = new URL(`/replay/${encodeURIComponent(slug)}`, window.location.origin).toString();
+    const shareFn = (navigator as Navigator & { share?: (data: ShareData) => Promise<void> }).share;
+    try {
+      if (typeof shareFn === "function") {
+        await shareFn.call(navigator, { title: "Fly Poker — a recorded hand", text: "Watch a Fly Poker hand replay.", url });
+      } else {
+        await copyText(url);
+      }
+      setShareStatus(typeof shareFn === "function" ? "Link shared." : "Replay link copied.");
+      trackReplay("replay_share", slug);
+    } catch (reason) {
+      if (reason instanceof DOMException && reason.name === "AbortError") return;
+      try {
+        await copyText(url);
+        setShareStatus("Sharing was unavailable. Replay link copied instead.");
+        trackReplay("replay_share", slug);
+      } catch {
+        setShareStatus(`Sharing is unavailable. Permalink: ${url}`);
+      }
+    }
   };
-  for (const event of events) {
-    const payload = event.payload;
-    snapshot.sequence = event.sequence;
-    if (event.type === "hand.started") {
-      if (typeof payload.handNumber === "number") snapshot.hand_number = payload.handNumber;
-      if (typeof payload.blinds === "string") snapshot.blinds = payload.blinds;
-      snapshot.street = "preflop";
-      snapshot.current_actor = null;
+
+  const copyReplay = async () => {
+    const url = new URL(`/replay/${encodeURIComponent(slug)}`, window.location.origin).toString();
+    try {
+      await copyText(url);
+      setShareStatus("Replay link copied.");
+      trackReplay("replay_share", slug);
+    } catch {
+      setShareStatus(`Copy unavailable. Permalink: ${url}`);
     }
-    if (event.type === "cards.dealt" && Array.isArray(payload.players)) {
-      snapshot.players = mergeReplayPlayers(snapshot.players, payload.players);
-    }
-    if (event.type === "actor.thinking" && typeof payload.playerId === "string") {
-      snapshot.current_actor = payload.playerId;
-      snapshot.players = snapshot.players.map((player) => player.id === payload.playerId ? { ...player, status: "thinking" } : player);
-    }
-    if (event.type === "street.revealed") {
-      if (Array.isArray(payload.board)) snapshot.board = payload.board.map(String);
-      if (typeof payload.street === "string") snapshot.street = payload.street as TableSnapshot["street"];
-    }
-    if (event.type === "action.committed") {
-      snapshot.current_actor = typeof payload.playerId === "string" ? payload.playerId : snapshot.current_actor;
-      if (Array.isArray(payload.players)) snapshot.players = mergeReplayPlayers(snapshot.players, payload.players);
-      if (Array.isArray(payload.board)) snapshot.board = payload.board.map(String);
-      if (typeof payload.pot === "number") snapshot.pot = payload.pot;
-      if (typeof payload.street === "string") snapshot.street = payload.street as TableSnapshot["street"];
-    }
-    if (event.type === "showdown.resolved") {
-      snapshot.street = "showdown";
-      snapshot.current_actor = null;
-      if (Array.isArray(payload.board)) snapshot.board = payload.board.map(String);
-      if (typeof payload.pot === "number") snapshot.pot = payload.pot;
-      if (Array.isArray(payload.players)) snapshot.players = mergeReplayPlayers(snapshot.players, payload.players);
-    }
-    snapshot.last_event = readableType(event.type);
+  };
+
+  if (!frame) return <div className="waiting-table" role="status">
+    {error || replay ? <><strong>Recorded hand unavailable</strong>
+      <span>{error ?? "The journal has no playable decisions."}</span>
+      <a href={slug === "featured" ? "/" : "/replay/featured"}>{slug === "featured" ? "Return to table" : "Open featured hand"} ↗</a></> : "Opening recorded hand…"}
+  </div>;
+  const snapshot = frame.snapshot;
+  const nextHand = recordings[(recordings.indexOf(slug) + 1) % recordings.length];
+  const progress = 100 * cursor / Math.max(1, last);
+  return <div className="hand-player">
+    <TableView snapshot={snapshot} verified={isVerified}>
+      <div className="playback">
+        <button type="button" onClick={() => jump(0)} aria-label="Reset hand" title="Reset hand"><RotateCcw size={17} /></button>
+        <button type="button" onClick={() => jump(cursor-1)} disabled={!cursor} aria-label="Previous event" title="Previous event"><SkipBack size={16}/></button>
+        <button type="button" className="play-hand" onClick={play}>
+          {playing ? <Pause size={16} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}
+          {playing ? "Pause" : cursor === last ? "Replay" : cursor ? "Resume" : "Play hand"}
+        </button>
+        <button type="button" onClick={() => jump(cursor+1)} disabled={cursor === last} aria-label="Next event" title="Next event"><SkipForward size={16}/></button>
+        <button type="button" onClick={() => setSpeed(speed === 1 ? 2 : speed === 2 ? .5 : 1)}
+          aria-label={`Change playback speed, currently ${speed}×`} title="Playback speed">{speed}×</button>
+      </div>
+      <div className="seek" style={{ "--progress": progress + "%" } as CSSProperties}>
+        <input type="range" min={0} max={last} value={cursor} onChange={e => jump(Number(e.target.value))}
+          aria-label="Replay position" aria-valuetext={snapshot.last_event} />
+        {frames.map(({ snapshot: s, event }, i) => event.type === "street.revealed" || event.type === "showdown.resolved" ?
+          <i key={i} style={{ left: (100*i / Math.max(1,last)) + "%" }} title={s.street}/> : null)}
+      </div>
+    </TableView>
+    <section className="hand-details">
+      {snapshot.street === "showdown" && <div className="payout-details" aria-label="Pot distribution">
+        {snapshot.pots?.map((pot, i) => <div key={i}><span className="micro">{i === 0 ? "Main pot" : "Side pot " + i}</span>
+          {snapshot.players.filter(player => pot[player.id]).map(player => <strong key={player.id}>{player.name} <b>{chips(pot[player.id])}</b></strong>)}
+        </div>)}
+        {snapshot.payoffs && <div><span className="micro">Net change</span>
+          {snapshot.players.map(player => {
+            const amount = snapshot.payoffs![player.seat];
+            return <span key={player.id}>{player.name} {amount > 0 ? "+" : ""}{chips(amount)}</span>;
+          })}
+        </div>}
+      </div>}
+      <div className="hand-tools">
+        <a href="#history" onClick={() => { const d = document.querySelector<HTMLDetailsElement>("#history"); if (d) d.open = true; }}><List size={16}/>Hand history</a>
+        {cursor === last && recordings.includes(slug) && <a className="next-hand" href={`/replay/${nextHand}`}>Next hand →</a>}
+        <span className="share-status" role="status">{shareStatus}</span>
+        <button type="button" onClick={copyReplay}><Copy size={15}/>Copy link</button>
+        <button type="button" onClick={shareReplay}><Share2 size={15}/>Share</button>
+      </div>
+      <div className="about-hand">
+        <div><p className="micro">The experiment</p><h2>Six minds. <em>One table.</em></h2></div>
+        <div><p>Six virtual fruit flies play Texas Hold’em. Each uses a separate copy of the same brain network. A trained poker policy translates its activity into bets, calls and folds.</p>
+        <p>This hand plays back recorded decisions. PokerKit handled the deal, betting rules and payouts. Only spectators can see everyone’s hole cards.</p>
+        <a href="/research">How the model works ↗</a></div>
+      </div>
+      <details id="history">
+        <summary>Hand history <span>{frames.filter(f => f.event.type === "action.committed").length} decisions</span></summary>
+        <div className="hand-history">{frames.map(({ snapshot: s, event }, i) => event.type !== "actor.thinking" &&
+          <button type="button" key={i} aria-current={cursor === i ? "step" : undefined} onClick={() => {
+            jump(i);
+            document.querySelector(".broadcast")?.scrollIntoView({ block: "start" });
+          }}>
+            <span>{s.street}</span><strong>{s.last_event}</strong>
+            <span>{event.type === "street.revealed" ? s.board.join(" ") : s.pot ? "Pot " + chips(s.pot) : "Settled"}</span>
+          </button>)}</div>
+      </details>
+      {isVerified && <p className="provenance">Verified FlyBrain recording · 0 fallback actions · Manifest {replay?.provenance?.readout_manifest_sha256?.slice(0,12)} · Connectome {replay?.provenance?.connectome_sha256?.slice(0,12)}</p>}
+    </section>
+  </div>;
+}
+
+async function copyText(value: string) {
+  const clipboard = navigator.clipboard?.writeText;
+  if (typeof clipboard === "function") {
+    await clipboard.call(navigator.clipboard, value);
+    return;
   }
-  return snapshot;
-}
-
-function mergeReplayPlayers(current: TableSnapshot["players"], incoming: unknown[]): TableSnapshot["players"] {
-  return current.map((player) => {
-    const update = incoming.find((item) => typeof item === "object" && item !== null && String((item as Record<string, unknown>).id) === player.id) as Record<string, unknown> | undefined;
-    if (!update) return player;
-    return {
-      ...player,
-      chips: typeof update.chips === "number" ? update.chips : player.chips,
-      alive: typeof update.alive === "boolean" ? update.alive : player.alive,
-      status: typeof update.status === "string" ? update.status : player.status,
-      hole_cards: Array.isArray(update.cards) ? update.cards.map(String) : player.hole_cards,
-      equity: typeof update.equity === "number" ? update.equity : player.equity,
-    };
-  });
-}
-
-function readableType(type: string) {
-  return type.replaceAll(".", " / ").replaceAll("_", " ").toUpperCase();
+  const input = document.createElement("textarea");
+  input.value = value;
+  input.setAttribute("readonly", "");
+  input.style.position = "fixed";
+  input.style.opacity = "0";
+  document.body.appendChild(input);
+  input.select();
+  const copied = document.execCommand("copy");
+  input.remove();
+  if (!copied) throw new Error("clipboard unavailable");
 }

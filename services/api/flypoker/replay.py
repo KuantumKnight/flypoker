@@ -13,12 +13,14 @@ def reconstruct(events: list[dict[str, Any]]) -> dict[str, Any]:
         event_type = event.get("type")
         payload = event.get("payload", {})
         if event_type == "cards.dealt":
+            state["pot"] = int(payload.get("pot", 0))
             for item in payload.get("players", []):
                 state["players"][str(item["id"])] = {
                     "id": str(item["id"]),
                     "cards": list(item.get("cards", [])),
                     "equity": float(item.get("equity", 0.0)),
                     "chips": int(item.get("chips", 0)),
+                    "bet": int(item.get("bet", 0)),
                     "alive": bool(item.get("alive", False)),
                     "status": item.get("status", "watching"),
                 }
@@ -26,6 +28,9 @@ def reconstruct(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif event_type == "street.revealed":
             state["street"] = payload.get("street", state["street"])
             state["board"] = list(payload.get("board", state["board"]))
+            state["pot"] = int(payload.get("pot", state["pot"]))
+            for item in payload.get("players", []):
+                state["players"][str(item["id"])].update(deepcopy(item))
         elif event_type == "action.committed":
             state["street"] = payload.get("street", state["street"])
             state["board"] = list(payload.get("board", state["board"]))

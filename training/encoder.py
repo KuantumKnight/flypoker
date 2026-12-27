@@ -107,6 +107,7 @@ def vectorize_state(state: PublicPokerState) -> np.ndarray:
             _clip(state.effective_stack_ratio),
             _clip(state.pot_pressure),
             _clip(state.aggression),
+            sum("raise" in action or "all-in" in action for action in state.public_action_history[-8:]) / max(1, len(state.public_action_history[-8:])),
             float(state.street == "flop"),
             float(state.street == "turn"),
             float(state.street == "river"),

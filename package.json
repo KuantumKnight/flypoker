@@ -6,8 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint app components lib scripts/*.mjs *.config.*",
     "typecheck": "tsc --noEmit",
+    "test:replay": "node --experimental-strip-types --test scripts/test-replay.mjs",
     "cloudflare:build": "opennextjs-cloudflare build",
     "cloudflare:preview": "wrangler dev --config wrangler.jsonc",
     "cloudflare:deploy": "opennextjs-cloudflare build && wrangler deploy --config wrangler.jsonc"
@@ -15,6 +16,7 @@
   "dependencies": {
     "@react-three/drei": "^10.7.6",
     "@react-three/fiber": "^9.3.0",
+    "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.8.0",
     "gsap": "^3.13.0",
     "lucide-react": "^0.468.0",
@@ -25,10 +27,14 @@
     "zustand": "^5.0.6"
   },
   "devDependencies": {
+    "@eslint/eslintrc": "^3.3.7",
     "@opennextjs/cloudflare": "^1.20.6",
     "@types/node": "^22.14.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.25",
+    "meshoptimizer": "^1.1.1",
     "typescript": "^5.8.3",
     "wrangler": "^4.135.0"
   }

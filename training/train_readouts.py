@@ -56,13 +56,67 @@ def estimate_card_equity(hole_cards: tuple[str, ...], board: tuple[str, ...], rn
     return float(np.clip(score, 0.05, 0.92))
 
 
+def legalize_action(action: str, legal_actions: tuple[str, ...] | list[str]) -> str:
+    """Map an abstract teacher decision to a legal readout class."""
+    legal = set(legal_actions)
+    if action == "fold" and "fold" in legal:
+        return "fold"
+    if action == "raise" and "raise" in legal:
+        return "raise"
+    if "check" in legal or "call" in legal:
+        return "check-call"
+    if "fold" in legal:
+        return "fold"
+    if "raise" in legal:
+        return "raise"
+    raise ValueError("state has no legal poker actions")
+
+
+def action_is_legal(action: str, legal_actions: tuple[str, ...] | list[str]) -> bool:
+    legal = set(legal_actions)
+    if action == "check-call":
+        return "check" in legal or "call" in legal
+    return action in legal
+
+
+def clamp_readout_action(action: str, legal_actions: tuple[str, ...] | list[str]) -> str:
+    """Mirror the live table's final legality guard when measuring actions."""
+    legal = set(legal_actions)
+    if action == "check-call":
+        if "call" in legal:
+            return "call"
+        if "check" in legal:
+            return "check"
+    elif action in legal:
+        return action
+    for fallback in ("check", "call", "fold", "raise"):
+        if fallback in legal:
+            return fallback
+    raise ValueError("state has no legal poker actions")
+
+
+def teacher_action(state: PublicPokerState) -> tuple[str, str]:
+    """Generate the transparent equity/pot-odds teacher labels."""
+    history = state.public_action_history[-8:]
+    recent_aggression = sum("raise" in action for action in history) / max(1, len(history))
+    edge = state.own_equity - state.pot_odds - recent_aggression * 0.025
+    if edge < -0.08:
+        action = "fold"
+    elif edge > 0.20 or (edge > 0.06 and state.aggression > 0.66):
+        action = "raise"
+    else:
+        action = "check-call"
+    action = legalize_action(action, state.legal_actions)
+    size_names = ("half-pot", "three-quarter-pot", "pot", "all-in")
+    size = size_names[min(3, int(max(0.0, edge) * 8) + int(state.pot_pressure > 0.7))] if action == "raise" else "half-pot"
+    return action, size
+
+
 def sample_states(count: int, seed: int) -> tuple[list[PublicPokerState], np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     states: list[PublicPokerState] = []
     actions: list[str] = []
     sizes: list[str] = []
-    action_names = ("fold", "check-call", "raise")
-    size_names = ("half-pot", "three-quarter-pot", "pot", "all-in")
     for _ in range(count):
         shuffled = rng.permutation(DECK)
         hole_cards = tuple(str(card) for card in shuffled[:2])
@@ -72,7 +126,7 @@ def sample_states(count: int, seed: int) -> tuple[list[PublicPokerState], np.nda
         history_length = int(rng.integers(0, 7))
         public_action_history = tuple(str(action) for action in rng.choice(("fold", "call", "raise"), size=history_length, p=(0.16, 0.58, 0.26)))
         equity = estimate_card_equity(hole_cards, public_board, rng)
-        odds = float(rng.uniform(0.04, 0.72))
+        odds = 0.0 if rng.random() < 0.38 else float(rng.uniform(0.04, 0.72))
         pressure = float(rng.uniform(0.05, 1.0))
         aggression = float(rng.uniform(0.0, 1.0))
         state = PublicPokerState(
@@ -82,28 +136,16 @@ def sample_states(count: int, seed: int) -> tuple[list[PublicPokerState], np.nda
             effective_stack_ratio=float(rng.uniform(0.03, 1.0)),
             pot_pressure=pressure,
             aggression=aggression,
-            legal_actions=("fold", "call", "raise") if rng.random() > 0.38 else ("check", "raise"),
+            legal_actions=("check", "raise") if odds == 0.0 else ("fold", "call", "raise"),
             street=street,
             own_hole_cards=hole_cards,
             public_board=public_board,
             public_action_history=public_action_history,
         )
-        # A deliberately transparent equity/pot-odds teacher.  This is not
-        # an LLM and it never sees any opponent hole cards.
-        recent_aggression = sum("raise" in action for action in public_action_history[-8:]) / max(1, len(public_action_history[-8:]))
-        edge = equity - odds - recent_aggression * 0.025
-        if edge < -0.08 and "check" not in state.legal_actions:
-            action = "fold"
-        elif edge > 0.20 or (edge > 0.06 and aggression > 0.66):
-            action = "raise"
-        else:
-            action = "check-call"
-        if action == "raise":
-            size = size_names[min(3, int(max(0.0, edge) * 8) + int(pressure > 0.7))]
-        else:
-            size = "half-pot"
+        # The teacher uses only this actor's cards and public table state.
+        action, size = teacher_action(state)
         states.append(state)
-        actions.append(action if action in action_names else "check-call")
+        actions.append(action)
         sizes.append(size)
     return states, np.asarray(actions), np.asarray(sizes)
 
@@ -195,6 +237,7 @@ def personality_targets(states: list[PublicPokerState], profile: str) -> tuple[n
             action = "fold" if edge < -0.26 else ("raise" if edge > 0.02 or state.aggression > 0.38 else "check-call")
         else:  # hex: balanced and pot-odds focused
             action = "fold" if edge < -0.08 else ("raise" if edge > 0.20 else "check-call")
+        action = legalize_action(action, state.legal_actions)
         if action == "raise":
             size = ("all-in" if profile == "knuckles" and state.effective_stack_ratio < 0.35 else
                     "all-in" if profile == "static" and state.aggression > 0.8 else
@@ -206,17 +249,31 @@ def personality_targets(states: list[PublicPokerState], profile: str) -> tuple[n
     return np.asarray(actions), np.asarray(sizes)
 
 
-def fit_readouts(train_pca: np.ndarray, test_pca: np.ndarray, action_train: np.ndarray, action_test: np.ndarray, size_train: np.ndarray, size_test: np.ndarray, output: Path, seed: int) -> dict[str, float]:
+def fit_readouts(train_pca: np.ndarray, test_pca: np.ndarray, action_train: np.ndarray, action_test: np.ndarray, size_train: np.ndarray, size_test: np.ndarray, legal_test: list[PublicPokerState], output: Path, seed: int) -> dict[str, float]:
     action = make_pipeline(StandardScaler(), LogisticRegression(max_iter=500, random_state=seed)).fit(train_pca, action_train)
     sizing = make_pipeline(StandardScaler(), LogisticRegression(max_iter=500, random_state=seed)).fit(train_pca, size_train)
-    action_f1 = float(f1_score(action_test, action.predict(test_pca), average="macro"))
+    action_predictions = action.predict(test_pca)
+    action_f1 = float(f1_score(action_test, action_predictions, average="macro", zero_division=0))
     size_f1 = float(f1_score(size_test, sizing.predict(test_pca), average="macro"))
+    raw_legal_rate = float(np.mean([
+        action_is_legal(str(prediction), state.legal_actions)
+        for prediction, state in zip(action_predictions, legal_test, strict=True)
+    ]))
+    clamped_legal_rate = float(np.mean([
+        clamp_readout_action(str(prediction), state.legal_actions) in state.legal_actions
+        for prediction, state in zip(action_predictions, legal_test, strict=True)
+    ]))
     output.mkdir(parents=True, exist_ok=True)
     with (output / "action_readout.pkl").open("wb") as handle:
         pickle.dump(action, handle)
     with (output / "sizing_readout.pkl").open("wb") as handle:
         pickle.dump(sizing, handle)
-    return {"action_macro_f1": action_f1, "sizing_macro_f1": size_f1}
+    return {
+        "action_macro_f1": action_f1,
+        "sizing_macro_f1": size_f1,
+        "raw_action_legal_rate": raw_legal_rate,
+        "legal_action_rate": clamped_legal_rate,
+    }
 
 
 def train(output: Path, samples: int, seed: int, connectome_hash_value: str, reservoir: str = "fixture", data: Path = Path("fly-data"), device: str = "cpu") -> dict[str, object]:
@@ -236,14 +293,34 @@ def train(output: Path, samples: int, seed: int, connectome_hash_value: str, res
     train_pca = pca.transform(X_train)
     test_pca = pca.transform(X_test)
     output.mkdir(parents=True, exist_ok=True)
-    balanced_metrics = fit_readouts(train_pca, test_pca, ya_train, ya_test, ys_train, ys_test, output, seed)
+    legal_test = [states[index] for index in test_indices]
+    balanced_metrics = fit_readouts(train_pca, test_pca, ya_train, ya_test, ys_train, ys_test, legal_test, output, seed)
     variants: dict[str, dict[str, object]] = {}
     for profile in PERSONALITIES:
         profile_actions, profile_sizes = personality_targets(states, profile)
-        metrics = fit_readouts(train_pca, test_pca, profile_actions[train_indices], profile_actions[test_indices], profile_sizes[train_indices], profile_sizes[test_indices], output / "variants" / profile, seed)
+        profile_train, profile_test = train_test_split(
+            indices,
+            test_size=0.25,
+            random_state=seed,
+            stratify=profile_actions,
+        )
+        profile_pca = PCA(n_components=min(64, all_reservoir.shape[1]), random_state=seed).fit(all_reservoir[profile_train])
+        metrics = fit_readouts(
+            profile_pca.transform(all_reservoir[profile_train]),
+            profile_pca.transform(all_reservoir[profile_test]),
+            profile_actions[profile_train],
+            profile_actions[profile_test],
+            profile_sizes[profile_train],
+            profile_sizes[profile_test],
+            [states[index] for index in profile_test],
+            output / "variants" / profile,
+            seed,
+        )
+        variant_pca_path = output / "variants" / profile / "pca.npz"
+        np.savez(variant_pca_path, components=profile_pca.components_, mean=profile_pca.mean_, explained_variance=profile_pca.explained_variance_)
         if metrics["action_macro_f1"] < 0.65:
-            raise RuntimeError(f"readout acceptance gate failed: {profile} action macro-F1 is below 0.65")
-        joined = np.concatenate([profile_actions[train_indices], profile_actions[test_indices]])
+            raise RuntimeError(f"readout acceptance gate failed: {profile} action macro-F1 is {metrics['action_macro_f1']:.3f}, below 0.65")
+        joined = np.concatenate([profile_actions[profile_train], profile_actions[profile_test]])
         variants[profile] = {
             **metrics,
             "vpip": float(np.mean(joined != "fold")),
@@ -251,29 +328,34 @@ def train(output: Path, samples: int, seed: int, connectome_hash_value: str, res
             "aggression": float(np.sum(joined == "raise") / max(1, np.sum(joined != "fold"))),
             "action_readout": f"variants/{profile}/action_readout.pkl",
             "size_readout": f"variants/{profile}/sizing_readout.pkl",
+            "pca": f"variants/{profile}/pca.npz",
         }
     vpips = [float(value["vpip"]) for value in variants.values()]
     pfrs = [float(value["pfr"]) for value in variants.values()]
     aggressions = [float(value["aggression"]) for value in variants.values()]
-    legal_action_rate = 1.0
+    legal_action_rate = balanced_metrics["legal_action_rate"]
     if balanced_metrics["action_macro_f1"] < 0.65 or legal_action_rate < 1.0:
         raise RuntimeError("readout acceptance gate failed: action macro-F1 or legality")
     if max(vpips) - min(vpips) < 0.10 or max(pfrs) - min(pfrs) < 0.10 or max(aggressions) - min(aggressions) < 0.10:
         raise RuntimeError("readout acceptance gate failed: personality profiles are not separated")
     np.savez(output / "pca.npz", components=pca.components_, mean=pca.mean_, explained_variance=pca.explained_variance_)
     manifest = {
-        "artifact_version": "readout-v1",
+        "artifact_version": "readout-v2",
         "connectome_sha256": connectome_hash_value,
         "encoder_schema": ENCODER_SCHEMA,
         "pca_version": f"sklearn-pca-{pca.n_components_}",
+        "readout_model": "standardized logistic regression on PCA-compressed descending-neuron traces",
         "training_seed": seed,
         "samples": samples,
+        "dataset": "seeded synthetic public poker states",
+        "teacher": "engineered equity/pot-odds heuristic with labels mapped into available legal action classes",
+        "evaluation_split": "stratified random-state holdout (25%); grouped hand holdout is reported separately",
         "artifact_path": str(output),
         "action_readout": "action_readout.pkl",
         "size_readout": "sizing_readout.pkl",
         "action_classes": ["check-call", "fold", "raise"],
         "sizing_classes": ["all-in", "half-pot", "pot", "three-quarter-pot"],
-        "metrics": {**balanced_metrics, "legal_action_rate": 1.0},
+        "metrics": balanced_metrics,
         "variants": variants,
         "mode": "offline-reservoir-fixture" if reservoir == "fixture" else "flybrain-descending-trace",
         "reservoir": reservoir,

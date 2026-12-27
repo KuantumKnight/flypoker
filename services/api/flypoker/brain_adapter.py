@@ -85,6 +85,7 @@ class FlyBrainBatchAdapter:
         self.size_readouts: dict[str, Any] = {}
         self.pca_components: np.ndarray | None = None
         self.pca_mean: np.ndarray | None = None
+        self.profile_pcas: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self.telemetry_region_sets: dict[str, set[int]] = {"sensory": set(), "central": set(), "drives": set(), "motor": set()}
         self.lane_seeds = tuple(self.seed + index for index in range(6))
 
@@ -213,6 +214,23 @@ class FlyBrainBatchAdapter:
         pca = np.load(pca_file)
         self.pca_components = np.asarray(pca["components"], dtype=np.float32)
         self.pca_mean = np.asarray(pca["mean"], dtype=np.float32)
+        if self.variant in ("profiles", "all"):
+            for profile in self.PROFILE_ORDER:
+                entry = variants.get(profile, {})
+                variant_pca = artifact_root / entry.get("pca", "pca.npz")
+                if variant_pca != pca_file and variant_pca.exists():
+                    data = np.load(variant_pca)
+                    self.profile_pcas[profile] = (
+                        np.asarray(data["components"], dtype=np.float32),
+                        np.asarray(data["mean"], dtype=np.float32),
+                    )
+        else:
+            entry = variants.get(self.variant, {})
+            variant_pca = artifact_root / entry.get("pca", "pca.npz")
+            if variant_pca != pca_file and variant_pca.exists():
+                data = np.load(variant_pca)
+                shared = (np.asarray(data["components"], dtype=np.float32), np.asarray(data["mean"], dtype=np.float32))
+                self.profile_pcas = {profile: shared for profile in self.PROFILE_ORDER}
 
     def step(self, encoded_inputs: list[list[tuple[np.ndarray, Any]]]) -> dict[str, Any]:
         if not self.ready:
@@ -239,7 +257,6 @@ class FlyBrainBatchAdapter:
                     if position is not None:
                         activity[fly_index, position] += 1.0
 
-        projected = (activity - self.pca_mean) @ self.pca_components.T
         actions: list[Any] = []
         sizings: list[Any] = []
         action_probabilities: list[Any] | None = []
@@ -248,7 +265,8 @@ class FlyBrainBatchAdapter:
         for fly_index, profile in enumerate(self.PROFILE_ORDER):
             action_model = self.action_readouts.get(profile, self.action_readout)
             size_model = self.size_readouts.get(profile, self.size_readout)
-            row = projected[fly_index : fly_index + 1]
+            components, mean = self.profile_pcas.get(profile, (self.pca_components, self.pca_mean))
+            row = (activity[fly_index : fly_index + 1] - mean) @ components.T
             temperature = self.PROFILE_TEMPERATURES[profile]
             actions.append(self._temperature_predict(action_model, row, temperature))
             sizings.append(self._temperature_predict(size_model, row, temperature))

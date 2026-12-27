@@ -25,6 +25,11 @@
           "title": "Chips",
           "type": "integer"
         },
+        "bet": {
+          "default": 0,
+          "title": "Bet",
+          "type": "integer"
+        },
         "seat": {
           "title": "Seat",
           "type": "integer"
@@ -110,6 +115,11 @@
             },
             "chips": {
               "title": "Chips",
+              "type": "integer"
+            },
+            "bet": {
+              "default": 0,
+              "title": "Bet",
               "type": "integer"
             },
             "seat": {
@@ -218,6 +228,42 @@
           "default": 0,
           "title": "Pot",
           "type": "integer"
+        },
+        "dealer_seat": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dealer Seat"
+        },
+        "payouts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Payouts",
+          "type": "object"
+        },
+        "pots": {
+          "items": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "title": "Pots",
+          "type": "array"
+        },
+        "payoffs": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Payoffs",
+          "type": "array"
         },
         "current_actor": {
           "anyOf": [
@@ -343,6 +389,24 @@
             "amount": {
               "title": "Amount",
               "type": "integer"
+            },
+            "paid": {
+              "title": "Paid",
+              "type": "integer"
+            },
+            "dealerSeat": {
+              "title": "Dealerseat",
+              "type": "integer"
+            },
+            "pots": {
+              "items": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "title": "Pots",
+              "type": "array"
             },
             "sizing": {
               "title": "Sizing",
@@ -562,6 +626,24 @@
           "title": "Amount",
           "type": "integer"
         },
+        "paid": {
+          "title": "Paid",
+          "type": "integer"
+        },
+        "dealerSeat": {
+          "title": "Dealerseat",
+          "type": "integer"
+        },
+        "pots": {
+          "items": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "title": "Pots",
+          "type": "array"
+        },
         "sizing": {
           "title": "Sizing",
           "type": "string"
@@ -695,6 +777,11 @@
               "title": "Chips",
               "type": "integer"
             },
+            "bet": {
+              "default": 0,
+              "title": "Bet",
+              "type": "integer"
+            },
             "seat": {
               "title": "Seat",
               "type": "integer"
@@ -801,6 +888,42 @@
               "default": 0,
               "title": "Pot",
               "type": "integer"
+            },
+            "dealer_seat": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Dealer Seat"
+            },
+            "payouts": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Payouts",
+              "type": "object"
+            },
+            "pots": {
+              "items": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "title": "Pots",
+              "type": "array"
+            },
+            "payoffs": {
+              "items": {
+                "type": "integer"
+              },
+              "title": "Payoffs",
+              "type": "array"
             },
             "current_actor": {
               "anyOf": [
@@ -991,6 +1114,24 @@
               "title": "Amount",
               "type": "integer"
             },
+            "paid": {
+              "title": "Paid",
+              "type": "integer"
+            },
+            "dealerSeat": {
+              "title": "Dealerseat",
+              "type": "integer"
+            },
+            "pots": {
+              "items": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "title": "Pots",
+              "type": "array"
+            },
             "sizing": {
               "title": "Sizing",
               "type": "string"
@@ -1126,6 +1267,7 @@
             "status": {
               "enum": [
                 "live",
+                "paused",
                 "starting",
                 "offline"
               ],
@@ -1212,6 +1354,7 @@
         "status": {
           "enum": [
             "live",
+            "paused",
             "starting",
             "offline"
           ],

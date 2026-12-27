@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "benchmark": "pokerkit-grouped-holdout-v1",
+  "created_by": "training/evaluate_readouts.py",
+  "pokerkit_version": "0.7.6",
+  "reference_readout_manifest": {
+    "artifact_version": "readout-v2",
+    "training_seed": 20260921,
+    "connectome_sha256": "0a2fadecf2a713330c106490489aa3be21e9fda56475596ff08e9da303ff10dd",
+    "reservoir": "flybrain"
+  },
+  "dataset": "seeded random legal PokerKit hand trajectories; each observation includes only the acting seat's cards and public table state",
+  "teacher": "transparent equity/pot-odds heuristic with approximate card equity; not expert poker labels",
+  "split": "75/25 GroupShuffleSplit by whole hand; no hand appears in both train and holdout",
+  "training": "new linear action and sizing readouts fitted independently for each seed and feature representation",
+  "connectome_sha256": "0a2fadecf2a713330c106490489aa3be21e9fda56475596ff08e9da303ff10dd",
+  "device": "cuda",
+  "hands_per_seed": 80,
+  "seeds": [
+    20260921,
+    20260922,
+    20260923
+  ],
+  "models": {
+    "feature_only": {
+      "action_macro_f1": {
+        "mean": 0.967868023940721,
+        "std": 0.0064106750843728275
+      },
+      "sizing_macro_f1": {
+        "mean": 0.7646132704953424,
+        "std": 0.08249623673426591
+      },
+      "raw_action_legal_rate": {
+        "mean": 0.9955983385530355,
+        "std": 0.0016332611170209687
+      },
+      "legal_action_rate": {
+        "mean": 1.0,
+        "std": 0.0
+      }
+    },
+    "flybrain_reservoir": {
+      "action_macro_f1": {
+        "mean": 0.7785379829210908,
+        "std": 0.03063935524711636
+      },
+      "sizing_macro_f1": {
+        "mean": 0.4788555200801117,
+        "std": 0.03247305194669332
+      },
+      "raw_action_legal_rate": {
+        "mean": 0.9824120907577042,
+        "std": 0.007864813185620734
+      },
+      "legal_action_rate": {
+        "mean": 1.0,
+        "std": 0.0
+      }
+    },
+    "random_reservoir": {
+      "action_macro_f1": {
+        "mean": 0.97061183728115,
+        "std": 0.016488949955763905
+      },
+      "sizing_macro_f1": {
+        "mean": 0.7802332774179579,
+        "std": 0.054613963684471835
+      },
+      "raw_action_legal_rate": {
+        "mean": 0.9988814317673378,
+        "std": 0.0015818943650706
+      },
+      "legal_action_rate": {
+        "mean": 1.0,
+        "std": 0.0
+      }
+    },
+    "shuffled_label_control": {
+      "action_macro_f1": {
+        "mean": 0.33646417427773057,
+        "std": 0.017062497784572396
+      },
+      "sizing_macro_f1": {
+        "mean": 0.2497996971857959,
+        "std": 0.027291353781189145
+      },
+      "raw_action_legal_rate": {
+        "mean": 0.9166588784424098,
+        "std": 0.012255773148963705
+      },
+      "legal_action_rate": {
+        "mean": 1.0,
+        "std": 0.0
+      }
+    }
+  },
+  "runs": [
+    {
+      "seed": 20260921,
+      "hands": 80,
+      "decision_states": 1188,
+      "train_hands": 60,
+      "holdout_hands": 20,
+      "train_decisions": 881,
+      "holdout_decisions": 307,
+      "action_classes_train": [
+        "check-call",
+        "fold",
+        "raise"
+      ],
+      "action_classes_holdout": [
+        "check-call",
+        "fold",
+        "raise"
+      ],
+      "representations": {
+        "feature_only": {
+          "action_macro_f1": 0.9697044998968362,
+          "sizing_macro_f1": 0.664266404934773,
+          "raw_action_legal_rate": 0.996742671009772,
+          "legal_action_rate": 1.0
+        },
+        "random_reservoir": {
+          "action_macro_f1": 0.9480605781488823,
+          "sizing_macro_f1": 0.7266587155599364,
+          "raw_action_legal_rate": 1.0,
+          "legal_action_rate": 1.0
+        },
+        "flybrain_reservoir": {
+          "action_macro_f1": 0.7394743689825658,
+          "sizing_macro_f1": 0.45371502737318264,
+          "raw_action_legal_rate": 0.9771986970684039,
+          "legal_action_rate": 1.0
+        },
+        "shuffled_label_control": {
+          "action_macro_f1": 0.3194444444444444,
+          "sizing_macro_f1": 0.23541825785220596,
+          "raw_action_legal_rate": 0.9250814332247557,
+          "legal_action_rate": 1.0
+        }
+      },
+      "shuffled_control_representation": "flybrain_reservoir"
+    },
+    {
+      "seed": 20260922,
+      "hands": 80,
+      "decision_states": 1234,
+      "train_hands": 60,
+      "holdout_hands": 20,
+      "train_decisions": 925,
+      "holdout_decisions": 309,
+      "action_classes_train": [
+        "check-call",
+        "fold",
+        "raise"
+      ],
+      "action_classes_holdout": [
+        "check-call",
+        "fold",
+        "raise"
+      ],
+      "representations": {
+        "feature_only": {
+          "action_macro_f1": 0.9592611157523439,
+          "sizing_macro_f1": 0.8663262370540852,
+          "raw_action_legal_rate": 0.9967637540453075,
+          "legal_action_rate": 1.0
+        },
+        "random_reservoir": {
+          "action_macro_f1": 0.9767485234123431,
+          "sizing_macro_f1": 0.8552009722647007,
+          "raw_action_legal_rate": 1.0,
+          "legal_action_rate": 1.0
+        },
+        "flybrain_reservoir": {
+          "action_macro_f1": 0.7818315423098753,
+          "sizing_macro_f1": 0.5247081247325098,
+          "raw_action_legal_rate": 0.9935275080906149,
+          "legal_action_rate": 1.0
+        },
+        "shuffled_label_control": {
+          "action_macro_f1": 0.3597875412541254,
+          "sizing_macro_f1": 0.28800827685027197,
+          "raw_action_legal_rate": 0.9255663430420712,
+          "legal_action_rate": 1.0
+        }
+      },
+      "shuffled_control_representation": "flybrain_reservoir"
+    },
+    {
+      "seed": 20260923,
+      "hands": 80,
+      "decision_states": 1185,
+      "train_hands": 60,
+      "holdout_hands": 20,
+      "train_decisions": 887,
+      "holdout_decisions": 298,
+      "action_classes_train": [
+        "check-call",
+        "fold",
+        "raise"
+      ],
+      "action_classes_holdout": [
+        "check-call",
+        "fold",
+        "raise"
+      ],
+      "representations": {
+        "feature_only": {
+          "action_macro_f1": 0.9746384561729831,
+          "sizing_macro_f1": 0.7632471694971694,
+          "raw_action_legal_rate": 0.9932885906040269,
+          "legal_action_rate": 1.0
+        },
+        "random_reservoir": {
+          "action_macro_f1": 0.9870264102822243,
+          "sizing_macro_f1": 0.7588401444292368,
+          "raw_action_legal_rate": 0.9966442953020134,
+          "legal_action_rate": 1.0
+        },
+        "flybrain_reservoir": {
+          "action_macro_f1": 0.8143080374708314,
+          "sizing_macro_f1": 0.4581434081346424,
+          "raw_action_legal_rate": 0.9765100671140939,
+          "legal_action_rate": 1.0
+        },
+        "shuffled_label_control": {
+          "action_macro_f1": 0.3301605371346219,
+          "sizing_macro_f1": 0.2259725568549098,
+          "raw_action_legal_rate": 0.8993288590604027,
+          "legal_action_rate": 1.0
+        }
+      },
+      "shuffled_control_representation": "flybrain_reservoir"
+    }
+  ],
+  "limitations": [
+    "This benchmark measures reproduction of the project's engineered teacher, not poker skill or biological understanding.",
+    "The approximate equity signal and random legal action policy do not represent human play.",
+    "The released production readout is identified above but is not the model evaluated here; each representation is retrained on grouped training hands.",
+    "PokerKit validates reachable legal states and hand grouping; it does not supply the teacher labels."
+  ]
+}

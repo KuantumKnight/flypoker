@@ -2,37 +2,80 @@
 
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Accessibility, BrainCircuit, Camera, Eye, Info, Maximize2, Radio, Sparkles, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
+import { Camera, Eye, Info, Play, Square } from "lucide-react";
+import { Masthead, TableView } from "@/components/TableView";
+import { openingHand } from "@/lib/recordings";
 import { useFlyPokerStore } from "@/lib/store";
 import type { FlyPlayer, LiveMessage, NeuralTelemetry, TableSnapshot } from "@/lib/types";
 
-const CasinoScene = dynamic(() => import("@/components/CasinoScene"), { ssr: false, loading: () => <div className="scene-loading">Lighting the felt…</div> });
+
+const ReplayClient = dynamic(() => import("@/components/ReplayClient"), { ssr: false, loading: () => <div className="scene-loading">Opening the recorded hand…</div> });
+
+type SimulationStatus = "loading" | "live" | "paused" | "starting" | "offline";
+type SimulationAction = "start" | "stop" | null;
+
+function normalizeSimulationStatus(status: unknown): SimulationStatus {
+  return status === "live" || status === "paused" || status === "starting" ? status : "offline";
+}
 
 export default function Home() {
   const [offlineReplay, setOfflineReplay] = useState(false);
   const [checkingConnection, setCheckingConnection] = useState(false);
   const [connectionCheck, setConnectionCheck] = useState<ConnectionCheckResult | null>(null);
+  const [simulationStatus, setSimulationStatus] = useState<SimulationStatus>("loading");
+  const [simulationAction, setSimulationAction] = useState<SimulationAction>(null);
+  const [simulationControlsEnabled, setSimulationControlsEnabled] = useState(false);
+  const [simulationMessage, setSimulationMessage] = useState<string | null>(null);
   const snapshot = useFlyPokerStore((state) => state.snapshot);
   const connected = useFlyPokerStore((state) => state.connected);
   const viewMode = useFlyPokerStore((state) => state.viewMode);
-  const cameraMode = useFlyPokerStore((state) => state.cameraMode);
   const selectedFlyId = useFlyPokerStore((state) => state.selectedFlyId);
   const cleanCinema = useFlyPokerStore((state) => state.cleanCinema);
-  const muted = useFlyPokerStore((state) => state.muted);
-  const reducedMotion = useFlyPokerStore((state) => state.reducedMotion);
   const setSnapshot = useFlyPokerStore((state) => state.setSnapshot);
   const applyMessage = useFlyPokerStore((state) => state.applyMessage);
   const setConnected = useFlyPokerStore((state) => state.setConnected);
   const setViewMode = useFlyPokerStore((state) => state.setViewMode);
-  const cycleCamera = useFlyPokerStore((state) => state.cycleCamera);
   const selectFly = useFlyPokerStore((state) => state.selectFly);
-  const toggleCinema = useFlyPokerStore((state) => state.toggleCinema);
-  const toggleMuted = useFlyPokerStore((state) => state.toggleMuted);
-  const setReducedMotion = useFlyPokerStore((state) => state.setReducedMotion);
-  const events = useFlyPokerStore((state) => state.events);
   const decisions = useFlyPokerStore((state) => state.decisions);
   const telemetry = useFlyPokerStore((state) => state.telemetry);
   const selectedFly = useMemo(() => snapshot?.players.find((player) => player.id === selectedFlyId) ?? snapshot?.players[0], [snapshot, selectedFlyId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/simulation", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((body: { enabled?: boolean; message?: string }) => {
+        if (cancelled) return;
+        setSimulationControlsEnabled(Boolean(body.enabled));
+        if (!body.enabled) setSimulationMessage(body.message ?? "Simulation controls are not configured.");
+      })
+      .catch(() => {
+        if (!cancelled) setSimulationMessage("Simulation controls could not be reached.");
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const toggleSimulation = async () => {
+    if (simulationAction || !simulationControlsEnabled) return;
+    const action = simulationStatus === "live" ? "stop" : "start";
+    setSimulationAction(action);
+    setSimulationMessage(null);
+    try {
+      const response = await fetch(`/api/simulation/${action}`, { method: "POST" });
+      const body = await response.json().catch(() => ({})) as { status?: unknown; message?: string; detail?: string };
+      if (!response.ok) throw new Error(body.detail ?? body.message ?? "The simulation control request failed.");
+      setSimulationStatus(normalizeSimulationStatus(body.status));
+      setSimulationMessage(body.message ?? (action === "stop" ? "Simulation stopped." : "Simulation started."));
+      if (action === "start" && process.env.NEXT_PUBLIC_API_URL) {
+        const snapshotResponse = await fetch(`${process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, "")}/v1/live/snapshot`, { cache: "no-store" });
+        if (snapshotResponse.ok) setSnapshot(await snapshotResponse.json() as TableSnapshot);
+      }
+    } catch (error) {
+      setSimulationMessage(error instanceof Error ? error.message : "The simulation control request failed.");
+    } finally {
+      setSimulationAction(null);
+    }
+  };
 
   const testConnection = async () => {
     const apiBase = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
@@ -89,115 +132,113 @@ export default function Home() {
     setCheckingConnection(false);
   };
 
-  useTableAudio(events.length ? events[events.length - 1]?.type : undefined, muted);
-
   useEffect(() => {
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => setReducedMotion(query.matches);
-    sync();
-    query.addEventListener?.("change", sync);
-    return () => query.removeEventListener?.("change", sync);
-  }, [setReducedMotion]);
-
-  useEffect(() => {
-    const loadLatestReplay = () => {
-      const apiBase = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
-      const replayApi = process.env.NEXT_PUBLIC_REPLAY_API_URL?.replace(/\/$/, "");
-      const candidates = [
-        apiBase ? `${apiBase}/v1/replays/latest` : "",
-        replayApi ? `${replayApi}/replays/latest` : "",
-      ].filter(Boolean);
-      void (async () => {
-        for (const candidate of candidates) {
-          try {
-            const response = await fetch(candidate);
-            if (!response.ok) continue;
-            const data = await response.json() as { snapshot?: TableSnapshot; events?: unknown[] };
-            if (data.snapshot && Array.isArray(data.events) && data.events.length > 0) {
-              setSnapshot(data.snapshot);
-              setOfflineReplay(true);
-              return;
-            }
-          } catch { /* try the next recorded replay source */ }
-        }
-      })();
-    };
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL;
-    if (apiUrl) {
-      const apiBase = apiUrl.replace(/\/$/, "");
-      Promise.all([
-        fetch(`${apiBase}/v1/live/snapshot`).then((response) => response.ok ? response.json() : null),
-        fetch(`${apiBase}/v1/status`).then((response) => response.ok ? response.json() : null),
-      ])
-        .then(([data, status]) => status?.status === "offline" ? loadLatestReplay() : data ? setSnapshot(data as TableSnapshot) : loadLatestReplay())
-        .catch(loadLatestReplay);
-    } else {
-      loadLatestReplay();
-    }
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "";
     const wsUrl = process.env.NEXT_PUBLIC_LIVE_WS_URL;
-    if (!wsUrl) return;
+    let cancelled = false;
+    let polling: ReturnType<typeof setTimeout> | undefined;
+    let configured = true;
+    const selectFeaturedReplay = () => {
+      if (cancelled) return;
+      setConnected(false);
+      setSimulationStatus("offline");
+      setOfflineReplay(true);
+    };
+    const syncSnapshot = async () => {
+      if (cancelled) return;
+      let online = false;
+      try {
+        let data: TableSnapshot | null;
+        let status: { status?: unknown } | null;
+        if (apiUrl) {
+          const [snapshotResponse, statusResponse] = await Promise.all([
+            fetch(`${apiUrl}/v1/live/snapshot`, { cache: "no-store", signal: AbortSignal.timeout(5000) }),
+            fetch(`${apiUrl}/v1/status`, { cache: "no-store", signal: AbortSignal.timeout(5000) }),
+          ]);
+          data = snapshotResponse.ok ? await snapshotResponse.json() as TableSnapshot : null;
+          status = statusResponse.ok ? await statusResponse.json() as { status?: unknown } : null;
+        } else {
+          const response = await fetch("/api/live", { cache: "no-store" });
+          if (!response.ok) throw new Error("Live snapshot unavailable");
+          const body = await response.json() as { snapshot?: TableSnapshot; status?: { status?: unknown }; configured?: boolean };
+          configured = body.configured !== false;
+          data = body.snapshot ?? null;
+          status = body.status ?? null;
+        }
+        if (!data || status?.status === "offline") {
+          if (!cancelled && (!wsUrl || !useFlyPokerStore.getState().connected)) selectFeaturedReplay();
+          return;
+        }
+        online = true;
+        if (!cancelled) {
+          const current = useFlyPokerStore.getState().snapshot;
+          if (current && current.tournament_id === data.tournament_id && current.sequence > data.sequence) return;
+          setSimulationStatus(normalizeSimulationStatus(status?.status));
+          setOfflineReplay(false);
+          if (!wsUrl || !apiUrl) setConnected(true);
+          setSnapshot(data);
+        }
+      } catch {
+        if (!useFlyPokerStore.getState().connected || !wsUrl) selectFeaturedReplay();
+      } finally {
+        if (!cancelled && configured && (!wsUrl || !apiUrl)) {
+          polling = setTimeout(syncSnapshot, online ? 1100 : 30000);
+        }
+      }
+    };
+    void syncSnapshot();
+    if (!wsUrl) {
+      return () => { cancelled = true; clearTimeout(polling); };
+    }
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
       socket = new WebSocket(wsUrl);
-      socket.onopen = () => {
-        if (!apiUrl) return;
-        fetch(`${apiUrl.replace(/\/$/, "")}/v1/status`)
-          .then((response) => response.ok ? response.json() : null)
-          .then((status) => {
-            if (status?.status === "offline") {
-              setConnected(false);
-              loadLatestReplay();
-              socket?.close();
-              return;
-            }
-            setConnected(true);
-            setOfflineReplay(false);
-          })
-          .catch(() => { setConnected(true); setOfflineReplay(false); });
-      };
       socket.onmessage = (message) => {
-        try { applyMessage(JSON.parse(message.data) as LiveMessage); } catch { /* ignore malformed telemetry */ }
+        if (cancelled) return;
+        try {
+          const payload = JSON.parse(message.data) as LiveMessage;
+          if (payload.kind === "snapshot") {
+            setOfflineReplay(false);
+            setSimulationStatus(previous => previous === "paused" ? "paused" : "live");
+          }
+          if (payload.kind === "status" && payload.status.status === "offline") selectFeaturedReplay();
+          if (payload.kind === "event" && payload.event.type === "simulation.stopped") setSimulationStatus("paused");
+          if (payload.kind === "event" && payload.event.type === "system.status") setSimulationStatus(normalizeSimulationStatus(payload.event.payload.status));
+          if (payload.kind === "status") setSimulationStatus(normalizeSimulationStatus(payload.status.status));
+          if (payload.kind === "event" && (payload.event.type === "simulation.stopped" || payload.event.type === "system.status") && payload.event.payload.snapshot && typeof payload.event.payload.snapshot === "object") {
+            setSnapshot(payload.event.payload.snapshot as unknown as TableSnapshot);
+          }
+          applyMessage(payload);
+        } catch { /* ignore malformed telemetry */ }
       };
-      socket.onclose = () => { setConnected(false); retry = setTimeout(connect, 3500); };
+      socket.onclose = () => { if (cancelled) return; setConnected(false); retry = setTimeout(connect, 3500); };
       socket.onerror = () => socket?.close();
     };
     connect();
-    return () => { if (retry) clearTimeout(retry); socket?.close(); };
+    return () => { cancelled = true; clearTimeout(retry); socket?.close(); clearTimeout(polling); };
   }, [applyMessage, setConnected, setSnapshot]);
 
-  const live = snapshot;
+  const live = offlineReplay ? null : snapshot;
+  const status = offlineReplay ? "Featured replay" : simulationStatus === "paused" ? "Table paused"
+    : simulationStatus === "loading" ? "Connecting" : simulationStatus === "live"
+      ? connected ? live?.mode === "simulated" ? "Development simulation" : "Live table" : "Reconnecting"
+      : "Starting";
   return (
-    <main className={`app-shell ${cleanCinema ? "cinema-mode" : ""}`}>
-      <div className="film-grain" aria-hidden="true" />
-      <header className="topbar">
-        <div className="brand-lockup"><Sparkles className="brand-mark" size={16} /><span>FLY / POKER</span><small>AN EXPERIMENT IN WIRING</small></div>
-        <div className="live-status"><span className={`live-dot ${connected ? "online" : ""}`} />{connected ? "LIVE TABLE" : offlineReplay ? "LIVE TABLE ASLEEP · REPLAY" : "LIVE TABLE ASLEEP"}<span className="status-divider" />{live?.tournament_id ?? "OFFLINE"}</div>
-        <nav className="top-actions" aria-label="Table controls">
-          <button className="icon-button" aria-label="Toggle clean cinema mode" onClick={toggleCinema}><Maximize2 size={16} /></button>
-          <button className="icon-button" aria-label={`Switch camera, currently ${cameraMode}`} onClick={cycleCamera} title={`Camera: ${cameraMode}`}><Camera size={16} /></button>
-          <button className={`icon-button ${reducedMotion ? "active" : ""}`} aria-label={reducedMotion ? "Disable reduced motion" : "Enable reduced motion"} aria-pressed={reducedMotion} onClick={() => setReducedMotion(!reducedMotion)}><Accessibility size={16} /></button>
-          <button className="icon-button" aria-label={muted ? "Unmute table" : "Mute table"} onClick={toggleMuted}>{muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button>
-        </nav>
-      </header>
-
-      <section className="hero-copy" aria-labelledby="page-title">
-        <p className="eyebrow"><Radio size={13} /> {live ? `TABLE 01 / HAND ${String(live.hand_number).padStart(2, "0")}` : "TABLE 01 / NO LIVE HAND"}</p>
-        <h1 id="page-title">Six minds.<br /><em>One table.</em></h1>
-        <p className="lede">A frozen connectome. A live poker table.<br />Watch the wiring make a move.</p>
-      </section>
-
-      {live ? <section className="table-stage" aria-label="Live poker table">
-        <div className="scene-wrap"><CasinoScene players={live.players} currentActor={live.current_actor} lastEvent={live.last_event} street={live.street} board={live.board} pot={live.pot} cameraMode={cameraMode} inspectionMode={viewMode === "inspection"} reducedMotion={reducedMotion} /></div>
-        <div className="table-shadow" aria-hidden="true" />
-        <div className="table-ui table-ui-left">
-          <div className="signal-card" aria-live="polite"><span className="signal-kicker"><BrainCircuit size={13} /> NEURAL SIGNAL</span><strong>{live.last_event}</strong><span className="mono">SEQ {String(live.sequence).padStart(5, "0")} / {live.street.toUpperCase()}</span></div>
+    <main className={`app-shell poker-room ${cleanCinema ? "cinema-mode" : ""}`}>
+      <Masthead status={status} slug={offlineReplay ? openingHand : undefined} live={!!live && connected && simulationStatus === "live"} controls={
+        simulationControlsEnabled && <div className="simulation-control-wrap">
+          <button className={`simulation-control-button ${simulationStatus === "live" ? "is-running" : ""}`}
+            onClick={toggleSimulation} disabled={simulationStatus === "loading" || simulationAction !== null}>
+            {simulationAction ? "Please wait…" : simulationStatus === "live"
+              ? <><Square size={12} fill="currentColor" />Stop simulation</> : <><Play size={13} fill="currentColor" />Start simulation</>}
+          </button>
+          {simulationMessage && <span className="simulation-control-message" role="status">{simulationMessage}</span>}
         </div>
-        <div className="table-ui table-ui-right">
-          <div className="pot-card"><span className="signal-kicker">CURRENT POT</span><strong>{live.pot.toLocaleString()} <small>CHIPS</small></strong><span className="mono">BLINDS {live.blinds}</span></div>
-        </div>
-      </section> : <OfflineState replay={offlineReplay} checking={checkingConnection} result={connectionCheck} onTest={testConnection} />}
-
+      } />
+      {live ? <TableView snapshot={live} selected={viewMode === "inspection" ? selectedFly?.id : null} />
+        : offlineReplay ? <ReplayClient slug={openingHand} />
+        : <div className="waiting-table" role="status">Opening the table…</div>}
       {!cleanCinema && live && selectedFly && <>
         <section className="player-rail" aria-label="Players">
           {live.players.map((player) => <PlayerCard key={player.id} player={player} active={live.current_actor === player.id} selected={selectedFlyId === player.id} onClick={() => selectFly(player.id)} />)}
@@ -207,19 +248,29 @@ export default function Home() {
             <button className={viewMode === "broadcast" ? "active" : ""} onClick={() => setViewMode("broadcast")}><Camera size={15} /> Broadcast</button>
             <button className={viewMode === "inspection" ? "active" : ""} onClick={() => setViewMode("inspection")}><Eye size={15} /> Inspect fly</button>
           </div>
-          {viewMode === "inspection" ? <InspectionPanel player={selectedFly} snapshot={live} decision={decisions[selectedFly.id]} telemetry={telemetry[selectedFly.id]} /> : <BroadcastPanel snapshot={live} />}
+          {viewMode === "inspection" ? <InspectionPanel player={selectedFly} decision={decisions[selectedFly.id]} telemetry={telemetry[selectedFly.id]} /> : <BroadcastPanel snapshot={live} />}
           <HonestyPanel mode={live.mode} />
         </section>
         <PortfolioNote mode={live.mode} connected={connected} />
       </>}
 
-      <footer className="footer-note"><span><Wifi size={13} /> READ-ONLY SPECTATOR MODE / SIMULATED CHIPS</span><span><Info size={13} /> {live?.mode === "flybrain" ? "THE WIRING IS REAL. THE POKER IS ENGINEERED." : "NO LIVE GPU DATA"}</span><span>{connected ? "STREAM STABLE" : offlineReplay ? "LIVE TABLE ASLEEP — SHOWING RECORDED REPLAY" : "LIVE TABLE ASLEEP — NO RECORDED REPLAY"} {connected ? <Wifi size={13} /> : <WifiOff size={13} />}</span></footer>
+      <footer className="room-footer">
+        <span>Spectator mode · Play chips only</span>
+        <a href="/models/CREDITS.md">Model credits ↗</a>
+        {offlineReplay && <details><summary>Live host offline</summary>
+          <div className="connection-test"><button className="connection-test-button" onClick={testConnection} disabled={checkingConnection}>
+            {checkingConnection ? "Testing…" : "Test live connection"}</button>
+            {connectionCheck && <div className="connection-check-list" role="status">
+              <CheckLine label="API" result={connectionCheck.api} />
+              <CheckLine label="GPU" result={connectionCheck.readiness} />
+              <CheckLine label="WebSocket" result={connectionCheck.websocket} />
+            </div>}
+          </div>
+        </details>}
+        <a href="/research">Model card ↗</a>
+      </footer>
     </main>
   );
-}
-
-function OfflineState({ replay, checking, result, onTest }: { replay: boolean; checking: boolean; result: ConnectionCheckResult | null; onTest: () => void }) {
-  return <section className="table-stage offline-stage" aria-live="polite"><div className="offline-card"><span className="panel-kicker">LIVE HOST {replay ? "ASLEEP" : "UNAVAILABLE"}</span><h2>{replay ? "Recorded hand ready." : "No live hand is running."}</h2><p>{replay ? "This view contains only the last persisted FlyBrain/PokerKit event journal." : "The GPU host is offline or has not passed its readiness gate. No synthetic table is shown."}</p>{replay ? <a className="replay-link" href="/replay/latest">OPEN LATEST REPLAY ↗</a> : <span className="mono">WAITING FOR VERIFIED FLYBRAIN EVENTS</span>}<div className="connection-test"><span className="panel-kicker">PUBLIC PATH DIAGNOSTICS</span><button className="connection-test-button" onClick={onTest} disabled={checking}>{checking ? "TESTING API + WEBSOCKET…" : "TEST LIVE CONNECTION"}</button>{result && <div className={`connection-check ${result.overall ? "success" : "failure"}`} role="status"><strong>{result.overall ? "LIVE PATH VERIFIED" : "CONNECTION NOT READY"}</strong><span className="mono">CHECKED {result.checkedAt}</span><div className="connection-check-list"><CheckLine label="API" result={result.api} /><CheckLine label="GPU READINESS" result={result.readiness} /><CheckLine label="WEBSOCKET" result={result.websocket} /></div></div>}</div></div></section>;
 }
 
 type ConnectionCheckLine = { ok: boolean; detail: string };
@@ -262,9 +313,10 @@ function probeLiveSocket(url: string): Promise<ConnectionCheckLine> {
 function PortfolioNote({ mode, connected }: { mode: "simulated" | "flybrain"; connected: boolean }) {
   return <section className="portfolio-note" aria-label="Project notes">
     <div className="portfolio-note-intro">
-      <span className="panel-kicker">PORTFOLIO NOTE / 01</span>
-      <h2>Built as a live experiment, documented like a machine.</h2>
-      <p>Fly Poker turns a frozen connectome into a spectator sport without pretending biology learned the rules. The wiring is inherited; the poker is engineered, measured, and replayable.</p>
+      <span className="panel-kicker">UNDER THE TABLE</span>
+      <h2>From neural activity to a bet.</h2>
+      <p>Each player receives a different view of the hand. A trained readout translates patterns of neural activity into a move and a bet size.</p>
+      <a href="/research">READ THE MODEL CARD ↗</a>
       <a href="https://github.com/KuantumKnight/flypoker" target="_blank" rel="noreferrer">VIEW SOURCE ↗</a>
     </div>
     <div className="portfolio-note-list">
@@ -275,67 +327,20 @@ function PortfolioNote({ mode, connected }: { mode: "simulated" | "flybrain"; co
   </section>;
 }
 
-function useTableAudio(eventType: string | undefined, muted: boolean) {
-  const lastEvent = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!eventType || muted || eventType === lastEvent.current) return;
-    lastEvent.current = eventType;
-    const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextClass) return;
-    const context = new AudioContextClass();
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = eventType.includes("showdown") ? "sine" : eventType.includes("cards") ? "square" : "triangle";
-    oscillator.frequency.value = eventType.includes("action") ? 180 : eventType.includes("cards") ? 340 : eventType.includes("street") ? 260 : 280;
-    gain.gain.setValueAtTime(0.0001, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.035, context.currentTime + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.24);
-    oscillator.connect(gain).connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.25);
-    window.setTimeout(() => void context.close(), 400);
-  }, [eventType, muted]);
-
-  useEffect(() => {
-    if (muted) return;
-    const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextClass) return;
-    const context = new AudioContextClass();
-    const gain = context.createGain();
-    gain.gain.value = 0.006;
-    gain.connect(context.destination);
-    const low = context.createOscillator();
-    const high = context.createOscillator();
-    low.type = "sine";
-    high.type = "triangle";
-    low.frequency.value = 73.42;
-    high.frequency.value = 146.83;
-    low.connect(gain);
-    high.connect(gain);
-    low.start();
-    high.start();
-    void context.resume();
-    return () => {
-      low.stop();
-      high.stop();
-      void context.close();
-    };
-  }, [muted]);
-}
-
 function PlayerCard({ player, active, selected, onClick }: { player: FlyPlayer; active: boolean; selected: boolean; onClick: () => void }) {
+  const showCards = useFlyPokerStore(state => state.showCards);
   return <button className={`player-card ${active ? "active" : ""} ${selected ? "selected" : ""}`} onClick={onClick} style={{ "--accent": player.accent } as CSSProperties} aria-label={`Inspect ${player.name}, ${player.style}`}>
     <span className="player-light" /><span className="player-name">{player.name}</span><span className="player-style">{player.style}</span>
-    <span className="player-cards">{player.hole_cards.map((card) => <span key={card} className={card.includes("♥") || card.includes("♦") ? "red-card" : ""}>{card}</span>)}</span>
+    <span className="player-cards">{showCards && player.hole_cards.map((card) => <span key={card} className={card.includes("♥") || card.includes("♦") ? "red-card" : ""}>{card}</span>)}</span>
     <span className="player-meta"><span>{player.chips.toLocaleString()}</span><span>{Math.round(player.equity * 100)}% EQ</span></span>
   </button>;
 }
 
 function BroadcastPanel({ snapshot }: { snapshot: TableSnapshot }) {
-  return <div className="broadcast-panel"><div><span className="panel-kicker">THE HAND</span><strong>{snapshot.board.length ? snapshot.board.join("  ") : "Waiting for the first reveal"}</strong></div><div className="broadcast-copy">Every action is decoded from a frozen connectome and a trained linear readout. The spectators see the cards; the flies only see what the table would show them.</div><a className="replay-link" href={`/replay/${snapshot.tournament_id}-${snapshot.hand_id}`}>Open replay ↗</a></div>;
+  return <div className="broadcast-panel"><div><span className="panel-kicker">THE HAND</span><strong>{snapshot.board.length ? snapshot.board.join("  ") : "Waiting for the first reveal"}</strong></div><div className="broadcast-copy">Each fly sees its own cards and the public board. Choose a seat to inspect its last decision.</div>{snapshot.street === "showdown" && <a className="replay-link" href={`/replay/${snapshot.tournament_id}-${snapshot.hand_id}`}>Open replay ↗</a>}</div>;
 }
 
-function InspectionPanel({ player, snapshot, decision, telemetry }: { player: FlyPlayer; snapshot: TableSnapshot; decision?: { features: Record<string, number>; legalActions: string[]; logits: Record<string, number>; sizing?: string }; telemetry?: NeuralTelemetry }) {
+function InspectionPanel({ player, decision, telemetry }: { player: FlyPlayer; decision?: { features: Record<string, number>; legalActions: string[]; logits: Record<string, number>; sizing?: string }; telemetry?: NeuralTelemetry }) {
   const features = Object.entries(telemetry?.features ?? decision?.features ?? {});
   const legalActions = decision?.legalActions ?? [];
   const logits = Object.entries(decision?.logits ?? {});

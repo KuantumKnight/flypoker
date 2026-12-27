@@ -12,6 +12,7 @@ from typing import Any
 from .models import EventEnvelope, FlyProfile, TableSnapshot, now_iso
 from .announcer import announce_action, announce_thinking
 from .pokerkit_adapter import PokerKitTable
+from .equity import estimate_equity
 from .poster import render_poster
 from .storage import EventStore
 from .uploader import ReplayUploader
@@ -55,17 +56,12 @@ class EngineConfig:
 
 
 class LiveEngine:
-    """Deterministic spectator engine.
+    """Drive the spectator journal from PokerKit and the selected decision policy."""
 
-    This simulator deliberately exposes the same event surface as the real
-    batched FlyBrain runner. Replace `_brain_step` with the CUDA adapter when
-    MaleCNS data and readout artifacts are available.
-    """
-
-    def __init__(self, config: EngineConfig | None = None, store: EventStore | None = None, brain_worker: Any | None = None, restore_checkpoint: bool = False, brain_seed: int = 20260921) -> None:
+    def __init__(self, config: EngineConfig | None = None, store: EventStore | None = None, brain_worker: Any | None = None, restore_checkpoint: bool = False, brain_seed: int = 20260921, replay_uploader: ReplayUploader | None = None) -> None:
         self.config = config or EngineConfig()
         self.store = store or EventStore()
-        self.replay_uploader = ReplayUploader()
+        self.replay_uploader = replay_uploader if replay_uploader is not None else ReplayUploader()
         self.brain_worker = brain_worker
         self.brain_seeds = [brain_seed + index for index in range(6)]
         self.tournament_id = f"tourney-{secrets.token_hex(4)}"
@@ -89,6 +85,7 @@ class LiveEngine:
                 self._restored_checkpoint = True
         self._task: asyncio.Task[None] | None = None
         self._running = False
+        self._last_completed_snapshot = self.snapshot.model_copy(deep=True)
         self._brain_reset_requested = False
         self._brain_reset_reason = "GPU worker restarted"
         self._rng = random.Random(1017)
@@ -140,16 +137,46 @@ class LiveEngine:
         self.listeners.discard(listener)
 
     async def start(self) -> None:
-        if self._task and not self._task.done():
+        if self.is_running:
             return
         self._running = True
         self._task = asyncio.create_task(self._run(), name="fly-poker-engine")
 
     async def stop(self) -> None:
+        task = self._task
+        was_running = task is not None and not task.done()
         self._running = False
-        if self._task:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+        if task:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._task = None
+        if not was_running:
+            return
+
+        # A stop can land halfway through a hand. Restore the last committed
+        # checkpoint so chips and the visible board do not resume from a
+        # partially applied PokerKit state. Keep the sequence monotonic, and
+        # skip the aborted hand number on the next start.
+        aborted_tournament = self.tournament_id
+        aborted_hand_number = self.hand_number
+        last_sequence = self.sequence
+        checkpoint = self._last_completed_snapshot.model_copy(deep=True)
+        self.snapshot = checkpoint
+        self.tournament_id = checkpoint.tournament_id
+        self.hand_id = checkpoint.hand_id
+        self.hand_number = checkpoint.hand_number
+        if self.tournament_id == aborted_tournament:
+            self.hand_number = max(self.hand_number, aborted_hand_number)
+        self.deck_seed = checkpoint.deck_seed
+        self.sequence = max(last_sequence, checkpoint.sequence)
+        self.snapshot.sequence = self.sequence
+        self.snapshot.last_event = "Simulation stopped at the last completed hand."
+        await self._emit("simulation.stopped", {"message": "Simulation stopped at the last completed hand."})
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self._running and self._task and not self._task.done())
 
     async def _run(self) -> None:
         if self._restored_checkpoint:
@@ -189,13 +216,6 @@ class LiveEngine:
         # Sequence numbers never move backwards across a crash/reset.
         self.sequence = max(sequence, checkpoint.sequence)
 
-    def _deck(self) -> list[str]:
-        suits = ["♠", "♥", "♦", "♣"]
-        ranks = list("23456789") + ["T", "J", "Q", "K", "A"]
-        cards = [f"{rank}{suit}" for suit in suits for rank in ranks]
-        self._rng.shuffle(cards)
-        return cards
-
     async def _play_hand(self) -> None:
         if sum(1 for player in self.snapshot.players if player.chips > 0) < 2:
             champion = next((player for player in self.snapshot.players if player.chips > 0), None)
@@ -206,6 +226,7 @@ class LiveEngine:
             await asyncio.sleep(self.config.intermission_seconds)
             self.tournament_id = f"tourney-{secrets.token_hex(4)}"
             self.hand_number = 0
+            self.snapshot.dealer_seat = None
             for player in self.snapshot.players:
                 player.chips = 2000
                 player.alive = True
@@ -222,15 +243,18 @@ class LiveEngine:
         small_blind, big_blind = self._blind_values()
         active_mask = [player.chips > 0 for player in players]
         blind_layout = self._blind_layout(active_mask, small_blind, big_blind)
-        # PokerKit requires a positive stack for every configured seat. Dead
-        # seats receive a one-chip sentinel and are folded automatically;
-        # their public tournament stack remains zero throughout the hand.
-        table = PokerKitTable(starting_stack=[max(1, player.chips) for player in players], small_blind=small_blind, big_blind=big_blind, deck_seed=self.deck_seed, blind_layout=blind_layout)
+        first = blind_layout.index(big_blind if sum(active_mask) == 2 else small_blind)
+        seats = tuple(i for i in (*range(first, 6), *range(first)) if active_mask[i])
+        table = PokerKitTable(starting_stack=[p.chips for p in players], seats=seats,
+                              small_blind=small_blind, big_blind=big_blind, deck_seed=self.deck_seed)
+        hands = table.hole_cards
         for index, player in enumerate(players):
-            player.alive = player.chips > 0
-            player.hole_cards = table.hole_cards[index] if player.alive else []
-            player.equity = self._estimate_equity(player.hole_cards, table.board) if player.alive else 0
-            player.status = "watching" if player.alive else "eliminated"
+            player.alive = active_mask[index]
+            player.bet = min(player.chips, blind_layout[index])
+            player.chips -= player.bet
+            player.hole_cards = hands[index]
+            player.equity = estimate_equity(tuple(player.hole_cards), (), len(seats) - 1)
+            player.status = ("watching" if player.chips else "all-in") if player.alive else "eliminated"
             player.activity = 0.08
 
         self.snapshot = self.snapshot.model_copy(
@@ -241,40 +265,29 @@ class LiveEngine:
                 "hand_number": self.hand_number,
                 "street": "preflop",
                 "board": [],
-                "pot": sum(table.state.bets),
+                "pot": sum(p.bet for p in players),
+                "dealer_seat": seats[-1],
+                "payouts": {},
+                "pots": [],
+                "payoffs": [],
                 "blind_level": min((self.hand_number - 1) // 6, 7),
                 "blinds": self._blinds(),
                 "current_actor": None,
                 "last_event": "Fresh cards. Old grudges.",
             }
         )
-        await self._emit("hand.started", {"handNumber": self.hand_number, "blinds": self.snapshot.blinds, "deckSeed": self.deck_seed, "commentaryKey": "hand.started"})
-        await self._emit("cards.dealt", {"players": [{"id": p.id, "cards": p.hole_cards if p.alive else [], "equity": p.equity, "chips": p.chips, "alive": p.alive, "status": p.status} for p in players]})
-        previous_board: list[str] = []
+        await self._emit("hand.started", {"handNumber": self.hand_number, "mode": self.snapshot.mode, "blinds": self.snapshot.blinds, "dealerSeat": seats[-1], "deckSeed": self.deck_seed, "commentaryKey": "hand.started"})
+        await self._emit("cards.dealt", {"pot": self.snapshot.pot, "players": self._public_players(deal=True)})
         public_action_history: list[str] = []
         action_count = 0
-        eliminated_announced: set[str] = set()
-        while table.state.status and action_count < 120:
+        while table.state.status:
             if self._brain_reset_requested:
                 return
             actor_index = table.actor_index
-            if actor_index is None:
-                break
+            if actor_index is None or action_count >= 120:
+                raise RuntimeError("Unfinished PokerKit hand cannot be settled")
             player = players[actor_index]
-            if not active_mask[actor_index]:
-                table.apply("fold")
-                player.status = "eliminated"
-                action_count += 1
-                continue
-            street = self._street_for_board(table.board)
-            self.snapshot.street = street
-            self.snapshot.board = table.board
-            self.snapshot.pot = table.state.total_pot_amount
-            if table.board != previous_board:
-                previous_board = table.board
-                if table.board:
-                    self.snapshot.last_event = f"The {street} arrives."
-                await self._emit("street.revealed", {"street": street, "board": table.board, "commentaryKey": f"street.{street}"})
+            street = self.snapshot.street
             self.snapshot.current_actor = player.id
             player.status = "thinking"
             player.activity = round(0.38 + self._rng.random() * 0.55, 2)
@@ -288,33 +301,39 @@ class LiveEngine:
             amount = 0
             sizing_bucket = self.readout_sizing.pop(player.id, None)
             if action == "raise":
-                amount = self._sizing_target(table, sizing_bucket)
-                table.apply(action, amount)
+                amount = self._sizing_target(table, "all-in" if preferred == "all-in" else sizing_bucket)
+                paid = amount - player.bet
             else:
-                table.apply(action)
+                paid = int(table.state.checking_or_calling_amount) if action == "call" else 0
+                amount = paid
+            table.apply(action, amount)
+            # Automatic board dealing and payouts can complete inside apply().
+            # First broadcast the decision on its own street, before any reveal.
+            player.chips -= paid
+            player.bet += paid
+            self.snapshot.pot += paid
             action_count += 1
             self.decision_count += 1
             public_action_history.append(f"{player.id}:{action}:{amount}")
-            display_action = "all-in" if action == "raise" and sizing_bucket == "all-in" else action
+            display_action = "all-in" if action == "raise" and player.chips == 0 else action
             player.status = display_action
+            if action == "fold":
+                self._update_equity()
             telemetry_activity = self.neural_telemetry.get(player.id, {}).get("activity")
             player.activity = float(telemetry_activity) if telemetry_activity is not None else round(0.35 + self._rng.random() * 0.6, 2)
-            for index, stack in enumerate(table.stacks):
-                players[index].chips = stack if active_mask[index] else 0
-                players[index].alive = bool(active_mask[index] and table.state.statuses[index])
-            self.snapshot.pot = table.state.total_pot_amount
             self.snapshot.last_event = self._action_line(player, display_action)
             await self._emit("action.committed", {
                 "playerId": player.id,
                 "action": display_action,
                 "commentaryKey": f"action.{player.id}.{display_action}",
                 "amount": amount,
-                "sizing": sizing_bucket or "legal-clamp",
+                "paid": paid,
+                "sizing": sizing_bucket if action == "raise" and sizing_bucket else "",
                 "street": street,
-                "board": table.board,
-                "pot": table.state.total_pot_amount,
+                "board": self.snapshot.board,
+                "pot": self.snapshot.pot,
                 "stacks": [int(players[index].chips) for index in range(len(players))],
-                "players": [{"id": item.id, "chips": item.chips, "alive": item.alive, "status": item.status} for item in players],
+                "players": self._public_players(),
                 "logits": self.readout_logits.pop(player.id, self._logits(display_action)),
             })
             telemetry = self.neural_telemetry.pop(player.id, None)
@@ -333,30 +352,46 @@ class LiveEngine:
             else:
                 self.dropped_telemetry += 1
 
-        payoffs = [int(value) for value in table.state.payoffs]
-        active_indices = [index for index, active in enumerate(active_mask) if active]
-        winner_indices = [index for index in active_indices if payoffs[index] > 0]
-        if not winner_indices:
-            winner_indices = [max(active_indices, key=lambda index: payoffs[index])]
-        winner_index = winner_indices[0]
-        winner = players[winner_index]
+            if table.state.status and table.board != self.snapshot.board:
+                await self._reveal_board(table, table.stacks)
+
+        # A player can win a side pot while breaking even or losing overall.
+        # Only PokerKit's pushes identify those winners and exclude refunds.
+        pots = [{players[i].id: amount for i, amount in enumerate(awards) if amount}
+                for awards in table.awards]
+        payouts = {p.id: sum(pot.get(p.id, 0) for pot in pots) for p in players if any(p.id in pot for pot in pots)}
+        stacks = table.stacks
+        await self._reveal_board(table, [stacks[p.seat] - payouts.get(p.id, 0) for p in players])
+        if self.config.decision_seconds > 0:
+            await asyncio.sleep(self.config.tick_seconds)
+        winner_ids = list(payouts)
+        winner = next(player for player in players if player.id == winner_ids[0])
         for index, player in enumerate(players):
-            player.chips = int(table.stacks[index]) if active_mask[index] else 0
-            player.alive = bool(player.chips > 0)
-            player.status = "winner" if index in winner_indices else ("eliminated" if player.chips <= 0 else "watching")
-        winner_ids = [players[index].id for index in winner_indices]
-        payouts = {players[index].id: max(payoffs[index], 0) for index in winner_indices}
-        for player in players:
-            if active_mask[player.seat] and player.chips <= 0 and player.id not in eliminated_announced:
-                eliminated_announced.add(player.id)
-                self.snapshot.last_event = f"{player.name} leaves the felt."
-                await self._emit("elimination", {"playerId": player.id, "stack": 0, "commentaryKey": "elimination.player"})
+            player.chips = stacks[index]
+            player.bet = 0
+            player.alive = player.chips > 0
+            if player.id in payouts:
+                player.status = "winner"
+            elif player.status != "fold":
+                player.status = "eliminated" if not player.alive else "watching"
         self.snapshot.current_actor = None
         self.snapshot.street = "showdown"
-        self.snapshot.board = table.board
-        self.snapshot.pot = table.state.total_pot_amount
-        self.snapshot.last_event = f"{winner.name} takes the pot. The table goes quiet."
-        await self._emit("showdown.resolved", {"winnerId": winner.id, "winnerIds": winner_ids, "payouts": payouts, "payoffs": payoffs, "commentaryKey": "showdown.split" if len(winner_ids) > 1 else "showdown.winner", "pot": self.snapshot.pot, "board": self.snapshot.board, "players": [{"id": item.id, "chips": item.chips, "alive": item.alive, "status": item.status} for item in players]})
+        self.snapshot.pot = 0
+        self.snapshot.payouts = payouts
+        self.snapshot.pots = pots
+        self.snapshot.payoffs = table.by_seat(table.state.payoffs)
+        self.snapshot.last_event = f"{winner.name} wins {payouts[winner.id]:,}"
+        if len(payouts) > 1:
+            self.snapshot.last_event = "Multiple pots awarded" if len(pots) > 1 else f"{len(payouts)}-way split"
+        await self._emit("showdown.resolved", {
+            "winnerId": winner.id, "winnerIds": winner_ids, "payouts": payouts,
+            "pots": pots, "payoffs": self.snapshot.payoffs,
+            "commentaryKey": "showdown.split" if len(winner_ids) > 1 else "showdown.winner",
+            "pot": 0, "board": self.snapshot.board, "players": self._public_players(),
+        })
+        for player in players:
+            if active_mask[player.seat] and not player.alive:
+                await self._emit("elimination", {"playerId": player.id, "stack": 0, "commentaryKey": "elimination.player"})
         for winner_id, amount in payouts.items():
             await self._emit("payout", {"winnerId": winner_id, "amount": amount, "split": len(winner_ids) > 1})
         replay_slug = self._replay_slug()
@@ -367,6 +402,38 @@ class LiveEngine:
             if not uploaded:
                 self.replay_upload_failures += 1
                 await self._emit("system.status", {"status": "replay-upload-failed", "slug": replay_slug})
+
+    def _public_players(self, *, deal: bool = False) -> list[dict]:
+        return [
+            {"id": p.id, "chips": p.chips, "bet": p.bet, "alive": p.alive,
+             "equity": p.equity, "status": p.status, **({"cards": p.hole_cards} if deal else {})}
+            for p in self.snapshot.players
+        ]
+
+    async def _reveal_board(self, table: PokerKitTable, stacks: list[int]) -> None:
+        # A single all-in can produce all five cards in one PokerKit step.
+        for count in (3, 4, 5):
+            if not len(self.snapshot.board) < count <= len(table.board):
+                continue
+            if self.config.decision_seconds > 0:
+                await asyncio.sleep(self.config.tick_seconds)
+            board = table.board[:count]
+            street = self._street_for_board(board)
+            self.snapshot.current_actor = None
+            self.snapshot.street = street
+            self.snapshot.board = board
+            for player in self.snapshot.players:
+                player.bet = 0
+                player.chips = stacks[player.seat]
+                if player.alive and player.status != "fold":
+                    player.status = "watching" if player.chips else "all-in"
+            self._update_equity()
+            self.snapshot.pot = sum(table.state.starting_stacks) - sum(stacks)
+            self.snapshot.last_event = f"The {street} arrives."
+            await self._emit("street.revealed", {
+                "street": street, "board": board, "pot": self.snapshot.pot,
+                "players": self._public_players(), "commentaryKey": f"street.{street}",
+            })
 
     async def _brain_action(self, players: list[FlyProfile], table: PokerKitTable, street: str, action_count: int, public_action_history: list[str] | None = None) -> str:
         """Ask the six-lane worker for one actor's readout decision.
@@ -390,7 +457,7 @@ class LiveEngine:
                     PublicPokerState(
                         own_equity=player.equity,
                         pot_odds=pot_odds,
-                        position=player.seat / 5.0,
+                        position=table.seats.index(player.seat) / (len(table.seats) - 1) if player.seat in table.seats else 0.0,
                         effective_stack_ratio=table.stacks[player.seat] / max_stack,
                         pot_pressure=min(1.0, pot / max(1.0, sum(table.stacks) + pot)),
                         aggression=min(1.0, player.equity),
@@ -451,9 +518,10 @@ class LiveEngine:
                     return str(result["action"][actor]).replace("check-call", "call")
                 await asyncio.sleep(0.005)
         except Exception:
-            # Readout, queue, or optional training imports are all fail-closed.
-            self.brain_fallbacks += 1
             pass
+        # Count timeouts and explicit worker errors as well as exceptions.
+        # No hand using the development policy can pass replay verification.
+        self.brain_fallbacks += 1
         self.step_latency_ms = (time.perf_counter() - started) * 1000 if "started" in locals() else 0.0
         return self._action_for(players[table.actor_index or 0], street)
 
@@ -464,7 +532,8 @@ class LiveEngine:
         if bucket == "all-in":
             return maximum
         multiplier = {"half-pot": 0.5, "three-quarter-pot": 0.75, "pot": 1.0}.get(bucket or "", 0.5)
-        desired = int(table.state.checking_or_calling_amount + table.state.total_pot_amount * multiplier)
+        call = int(table.state.checking_or_calling_amount)
+        desired = int(max(table.state.bets) + (table.state.total_pot_amount + call) * multiplier)
         return max(minimum, min(maximum, desired))
 
     def _blinds(self) -> str:
@@ -477,6 +546,17 @@ class LiveEngine:
         if len(active) < 2:
             return tuple([small_blind, big_blind, 0, 0, 0, 0])
         button_position = (self.hand_number - 1) % len(active)
+        if self.snapshot.dealer_seat is not None:
+            old_button = self.snapshot.dealer_seat
+            button_position = next((i for i, seat in enumerate(active) if seat > old_button), 0)
+            # On the transition to heads-up the big blind advances first.
+            # If the button busted, just moving the button one place could
+            # force the previous big blind to post it twice in succession.
+            previous = [p.seat for p in self.snapshot.players if p.hole_cards]
+            if len(active) == 2 and len(previous) > 2 and old_button in previous:
+                old_big = previous[(previous.index(old_button) + 2) % len(previous)]
+                next_big = next((i for i, seat in enumerate(active) if seat > old_big), 0)
+                button_position = 1 - next_big
         small_index = active[(button_position + 1) % len(active)] if len(active) > 2 else active[button_position]
         big_index = active[(button_position + 2) % len(active)] if len(active) > 2 else active[(button_position + 1) % len(active)]
         layout = [0] * len(active_mask)
@@ -500,26 +580,10 @@ class LiveEngine:
     def _street_for_board(board: list[str]) -> str:
         return {0: "preflop", 3: "flop", 4: "turn", 5: "river"}.get(len(board), "showdown")
 
-    @staticmethod
-    def _estimate_equity(hole_cards: list[str], board: list[str]) -> float:
-        """Fast spectator estimate used by the encoder and HUD.
-
-        PokerKit remains authoritative for outcomes; this deliberately modest
-        estimate is deterministic and card-derived rather than pretending to
-        be a full Monte Carlo evaluator.
-        """
-        rank_values = {rank: value for value, rank in enumerate("23456789TJQKA", start=2)}
-        ranks = [rank_values.get(card[:1].upper(), 2) for card in hole_cards[:2]]
-        if not ranks:
-            return 0.0
-        score = 0.08 + (sum(ranks) / (2 * 14.0)) * 0.52
-        if len(ranks) == 2 and ranks[0] == ranks[1]:
-            score += 0.18
-        if len(hole_cards) == 2 and hole_cards[0][-1:] == hole_cards[1][-1:]:
-            score += 0.045
-        board_ranks = {rank_values.get(card[:1].upper(), 2) for card in board}
-        score += 0.04 * len(set(ranks) & board_ranks)
-        return round(max(0.05, min(0.92, score)), 2)
+    def _update_equity(self) -> None:
+        in_hand = [p for p in self.snapshot.players if p.alive and p.status != "fold"]
+        for player in in_hand:
+            player.equity = estimate_equity(tuple(player.hole_cards), tuple(self.snapshot.board), len(in_hand) - 1)
 
     @staticmethod
     def _legal_action(preferred: str, legal: list[str]) -> str:
@@ -584,12 +648,16 @@ class LiveEngine:
         self.sequence += 1
         self.snapshot.sequence = self.sequence
         self.snapshot.updated_at = now_iso()
+        if event_type == "simulation.stopped" or (event_type == "system.status" and payload.get("status") == "live"):
+            payload = {**payload, "snapshot": self.snapshot.model_dump(mode="json")}
         event = EventEnvelope(tournament_id=self.tournament_id, hand_id=self.hand_id, sequence=self.sequence, type=event_type, payload=payload)
         self.recent_events.append(event)
         self.recent_events = self.recent_events[-self.config.replay_limit :]
         self.store.append(event)
         if event.type in {"hand.completed", "tournament.completed", "brain.reset"}:
             self.store.checkpoint(self.snapshot)
+            if event.type in {"hand.completed", "tournament.completed"}:
+                self._last_completed_snapshot = self.snapshot.model_copy(deep=True)
         for listener in tuple(self.listeners):
             try:
                 await listener(event)

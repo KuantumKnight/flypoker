@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import os
 import shutil
 import subprocess
@@ -8,13 +9,14 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from .engine import LiveEngine
 from .brain_adapter import FlyBrainBatchAdapter
 from .brain_worker import BrainWorkerConfig, BrainWorkerProcess
 from .models import EventEnvelope, EventMessage, SnapshotMessage, StatusMessage, StatusResponse
+from .replay import reconstruct
 
 
 requested_mode = os.environ.get("FLYPOKER_MODE", "flybrain")
@@ -34,6 +36,8 @@ allowed_origins = {
 }
 require_origin = os.environ.get("FLYPOKER_REQUIRE_ORIGIN", "true" if requested_mode == "flybrain" else "false").lower() == "true"
 max_spectators = max(1, int(os.environ.get("FLYPOKER_MAX_SPECTATORS", "200")))
+simulation_control_token = os.environ.get("FLYPOKER_CONTROL_TOKEN", "").strip()
+simulation_control_lock = asyncio.Lock()
 # Permit the full 200-spectator capacity to arrive during a launch burst while
 # still bounding repeated reconnect storms from one client address.
 connection_rate_limit = max(1, int(os.environ.get("FLYPOKER_CONNECTIONS_PER_MINUTE", "240")))
@@ -70,6 +74,7 @@ async def lifespan(_: FastAPI):
         ready = await asyncio.to_thread(brain_worker.wait_ready, 45.0)
         if ready:
             engine.snapshot.mode = "flybrain"
+            engine._last_completed_snapshot.mode = "flybrain"
             live_available = True
         else:
             brain_worker.stop()
@@ -90,6 +95,7 @@ async def lifespan(_: FastAPI):
                         if await asyncio.to_thread(brain_worker.wait_ready, 20.0):
                             engine.brain_worker = brain_worker
                             engine.snapshot.mode = "flybrain"
+                            engine._last_completed_snapshot.mode = "flybrain"
                             live_available = True
                             engine.request_brain_reset("GPU worker restarted; restored last completed hand")
                             await engine.start()
@@ -142,7 +148,36 @@ async def health_ready() -> dict[str, str]:
 async def status() -> StatusResponse:
     active = bool(engine.brain_worker and engine.brain_worker.alive)
     runtime = "available" if active else ("simulated" if dev_simulator else "unavailable")
-    return StatusResponse(status="live" if active or dev_simulator else "offline", mode="flybrain" if active else ("simulated" if dev_simulator else "offline"), gpu="RTX 5070 / FlyBrain batch=6" if active else "offline", connected_spectators=engine.connected_spectators, step_latency_ms=round(engine.step_latency_ms or 0.0, 2), current_hand=engine.hand_number if active else 0, brain_runtime=runtime, runtime_note=brain_probe[1])
+    simulation_available = active or dev_simulator
+    simulation_status = "live" if engine.is_running else ("paused" if simulation_available else "offline")
+    return StatusResponse(status=simulation_status, mode="flybrain" if active else ("simulated" if dev_simulator else "offline"), gpu="RTX 5070 / FlyBrain batch=6" if active else "offline", connected_spectators=engine.connected_spectators, step_latency_ms=round(engine.step_latency_ms or 0.0, 2), current_hand=engine.hand_number if simulation_available else 0, brain_runtime=runtime, runtime_note=brain_probe[1])
+
+
+def _require_simulation_control(authorization: str | None) -> None:
+    if len(simulation_control_token) < 32:
+        raise HTTPException(status_code=503, detail="Simulation controls are not configured on the host.")
+    expected = f"Bearer {simulation_control_token}"
+    if not authorization or not secrets.compare_digest(authorization, expected):
+        raise HTTPException(status_code=401, detail="Simulation control authorization failed.")
+
+
+@app.post("/v1/simulation/start")
+async def start_simulation(authorization: str | None = Header(default=None)) -> dict[str, object]:
+    _require_simulation_control(authorization)
+    async with simulation_control_lock:
+        worker_ready = bool(engine.brain_worker and engine.brain_worker.alive)
+        if not live_available or not (worker_ready or dev_simulator):
+            raise HTTPException(status_code=503, detail="The verified FlyBrain host is not ready. No simulation was started.")
+        await engine.start()
+        return {"status": "live", "running": engine.is_running, "message": "The FlyBrain simulation is running."}
+
+
+@app.post("/v1/simulation/stop")
+async def stop_simulation(authorization: str | None = Header(default=None)) -> dict[str, object]:
+    _require_simulation_control(authorization)
+    async with simulation_control_lock:
+        await engine.stop()
+        return {"status": "paused", "running": engine.is_running, "message": "Simulation stopped at the last completed hand. FlyBrain remains warm for restart."}
 
 
 @app.get("/v1/metrics")
@@ -183,24 +218,51 @@ async def replay(slug: str):
         latest = engine.store.latest_completed_events()
         if latest is None:
             raise HTTPException(status_code=404, detail="Replay unavailable")
-        latest_slug, events = latest
-        return {"slug": latest_slug, "mode": "flybrain", "events": events, "snapshot": engine.snapshot.model_dump(mode="json")}
-    events = [event.model_dump(mode="json", by_alias=True) for event in engine.recent_events if slug.endswith(event.hand_id)]
-    if not events:
-        # Stable replay URLs are `<tournament-id>-hand-####`. Resolve the
-        # exact persisted tournament instead of accidentally looking up the
-        # current tournament after a champion rollover.
+        slug, events = latest
+    else:
         if "-hand-" in slug:
-            tournament_id, hand_suffix = slug.rsplit("-hand-", 1)
-            requested_tournament = tournament_id
-            requested_hand = f"hand-{hand_suffix}"
+            tournament_id, suffix = slug.rsplit("-hand-", 1)
+            hand_id = f"hand-{suffix}"
         else:
-            requested_tournament = engine.tournament_id
-            requested_hand = slug if slug.startswith("hand-") else f"hand-{slug.split('-')[-1]}"
-        events = engine.store.hand_events(requested_tournament, requested_hand)
-    if not events:
+            tournament_id = engine.tournament_id
+            hand_id = slug if slug.startswith("hand-") else f"hand-{slug.split('-')[-1]}"
+        events = engine.store.hand_events(tournament_id, hand_id)
+    # A hand number can exist in many tournaments. Use the exact journal
+    # through its completion, never mix a recent hand with another snapshot.
+    end = next((i for i, event in enumerate(events) if event["type"] == "hand.completed"), None)
+    if end is None:
         raise HTTPException(status_code=404, detail="Replay unavailable")
-    return {"slug": slug, "mode": "flybrain", "events": events, "snapshot": engine.snapshot.model_dump(mode="json")}
+    events = events[:end + 1]
+    hand = next(e for e in events if e["type"] == "hand.started")
+    summary = next(e["payload"] for e in events if e["type"] == "showdown.resolved")
+    state = reconstruct(events)
+    snapshot = engine._initial_snapshot()
+    snapshot.tournament_id = hand["tournamentId"]
+    snapshot.hand_id = hand["handId"]
+    snapshot.hand_number = hand["payload"]["handNumber"]
+    snapshot.deck_seed = hand["payload"]["deckSeed"]
+    snapshot.dealer_seat = hand["payload"].get("dealerSeat")
+    snapshot.blinds = hand["payload"]["blinds"]
+    snapshot.blind_level = min((snapshot.hand_number - 1) // 6, 7)
+    snapshot.mode = hand["payload"].get("mode") or next(
+        (e["payload"]["mode"] for e in events if e["type"] == "brain.telemetry" and "mode" in e["payload"]), "simulated")
+    snapshot.sequence = events[-1]["sequence"]
+    snapshot.updated_at = events[-1]["serverTime"]
+    snapshot.board = state["board"]
+    snapshot.street = state["street"]
+    snapshot.pot = state["pot"]
+    snapshot.payouts = state["payouts"]
+    snapshot.pots = summary.get("pots", [])
+    snapshot.payoffs = summary.get("payoffs", [])
+    snapshot.last_event = "Hand complete"
+    for player in snapshot.players:
+        public = state["players"][player.id]
+        player.chips = public["chips"]
+        player.hole_cards = public["cards"]
+        player.status = public["status"]
+        player.alive = public["alive"]
+        player.equity = public["equity"]
+    return {"slug": slug, "mode": snapshot.mode, "events": events, "snapshot": snapshot.model_dump(mode="json")}
 
 
 @app.websocket("/v1/live/ws")

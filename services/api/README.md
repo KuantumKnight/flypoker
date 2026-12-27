@@ -33,6 +33,13 @@ to absorb an initial audience burst while bounding reconnect storms. In
 configured `flybrain` mode, `/health/ready` returns 503 and `/v1/status`
 reports `offline` whenever the GPU worker is unavailable.
 
+The spectator page can start or stop the table through the authenticated
+`/v1/simulation/start` and `/v1/simulation/stop` controls. Set a random token of
+at least 32 characters as `FLYPOKER_CONTROL_TOKEN` on both the API host and the
+Next.js server. The browser never receives this token. Stopping returns the
+visible state to the last completed hand and keeps the ready FlyBrain worker
+warm; it does not power down the GPU host.
+
 Set `FLYPOKER_REPLAY_UPLOAD_URL` and `FLYPOKER_REPLAY_UPLOAD_TOKEN` to enable
 the optional authenticated compact-replay upload. Upload failures are emitted
 as a `system.status` event and do not stop the live table.

@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-"""Authoritative Hold'em table boundary.
-
-The development engine uses a visual simulator so the scene can be built
-without waiting on the full training corpus. This adapter is the seam used by
-the production engine to delegate all betting legality and payout mechanics to
-PokerKit.
-"""
+"""Map physical seats to PokerKit positions for both live and development hands."""
 
 import random
 from dataclasses import dataclass
 
-from pokerkit import Automation, NoLimitTexasHoldem, State
+from pokerkit import Automation, ChipsPushing, HoleDealing, NoLimitTexasHoldem
 
 
 AUTOMATIONS = (
@@ -35,6 +29,9 @@ class PokerKitTable:
     big_blind: int = 20
     deck_seed: int | None = None
     blind_layout: tuple[int, ...] | None = None
+    # PokerKit positions run clockwise from the seat left of the button.
+    # The broadcast and the six neural lanes use permanent physical seats.
+    seats: tuple[int, ...] = tuple(range(6))
 
     def __post_init__(self) -> None:
         # PokerKit shuffles from Python's module-level RNG.  Isolate and seed
@@ -45,21 +42,36 @@ class PokerKitTable:
             if self.deck_seed is not None:
                 random.seed(self.deck_seed)
             raw_blinds = self.blind_layout or (self.small_blind, self.big_blind)
+            stacks = self.starting_stack
+            if isinstance(stacks, list):
+                stacks = [stacks[seat] for seat in self.seats]
             self.state = NoLimitTexasHoldem.create_state(
                 AUTOMATIONS,
                 False,
                 0,
                 raw_blinds,
                 self.big_blind,
-                self.starting_stack,
-                6,
+                stacks,
+                len(self.seats),
             )
         finally:
             random.setstate(rng_state)
 
     @property
     def actor_index(self) -> int | None:
-        return self.state.actor_index
+        actor = self.state.actor_index
+        return self.seats[actor] if actor is not None else None
+
+    def by_seat(self, values) -> list[int]:
+        result = [0] * 6
+        for seat, value in zip(self.seats, values, strict=True):
+            result[seat] = int(value)
+        return result
+
+    @property
+    def awards(self) -> list[list[int]]:
+        """Actual chips pushed per pot, excluding uncalled chips returned."""
+        return [self.by_seat(op.amounts) for op in self.state.operations if isinstance(op, ChipsPushing)]
 
     @property
     def board(self) -> list[str]:
@@ -70,11 +82,17 @@ class PokerKitTable:
 
     @property
     def hole_cards(self) -> list[list[str]]:
-        return [[card_label(card) for card in cards] for cards in self.state.hole_cards]
+        # A blind can put the final caller all in. PokerKit may have already
+        # mucked the losing hand by the time create_state returns.
+        hands: list[list[str]] = [[] for _ in range(6)]
+        for op in self.state.operations:
+            if isinstance(op, HoleDealing):
+                hands[self.seats[op.player_index]].extend(map(card_label, op.cards))
+        return hands
 
     @property
     def stacks(self) -> list[int]:
-        return list(self.state.stacks)
+        return self.by_seat(self.state.stacks)
 
     def legal_actions(self) -> list[str]:
         actions: list[str] = []

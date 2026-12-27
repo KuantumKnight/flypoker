@@ -6,6 +6,7 @@ export interface FlyProfile {
   style: string;
   accent: string;
   chips: number;
+  bet: number;
   seat: number;
   alive: boolean;
   hole_cards: Array<string>;
@@ -27,6 +28,10 @@ export interface TableSnapshot {
   street: string;
   board: Array<string>;
   pot: number;
+  dealer_seat: number | null;
+  payouts: Record<string, number>;
+  pots: Array<Record<string, number>>;
+  payoffs: Array<number>;
   current_actor: string | null;
   blind_level: number;
   blinds: string;
@@ -61,6 +66,9 @@ export interface EventPayload {
   board?: Array<string>;
   action?: string;
   amount?: number;
+  paid?: number;
+  dealerSeat?: number;
+  pots?: Array<Record<string, number>>;
   sizing?: string;
   pot?: number;
   stacks?: Array<number>;
@@ -99,7 +107,7 @@ export interface StatusMessage {
 }
 
 export interface StatusResponse {
-  status: "live" | "starting" | "offline";
+  status: "live" | "paused" | "starting" | "offline";
   mode: "simulated" | "flybrain" | "offline";
   gpu: string;
   connected_spectators: number;

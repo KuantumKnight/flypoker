@@ -1,5 +1,6 @@
 "use client";
 
+import { applyHandEvent } from "./hand";
 import { create } from "zustand";
 import type { DecisionTelemetry, EventEnvelope, LiveMessage, NeuralTelemetry, TableSnapshot } from "./types";
 
@@ -14,6 +15,8 @@ type FlyPokerStore = {
   selectedFlyId: string | null;
   cleanCinema: boolean;
   muted: boolean;
+  showCards: boolean;
+  toggleCards: () => void;
   reducedMotion: boolean;
   events: EventEnvelope[];
   telemetry: Record<string, NeuralTelemetry>;
@@ -37,6 +40,8 @@ export const useFlyPokerStore = create<FlyPokerStore>((set) => ({
   selectedFlyId: null,
   cleanCinema: false,
   muted: true,
+  showCards: true,
+  toggleCards: () => set(state => ({ showCards: !state.showCards })),
   reducedMotion: false,
   events: [],
   telemetry: {},
@@ -58,51 +63,19 @@ export const useFlyPokerStore = create<FlyPokerStore>((set) => ({
       // monotonic so snapshot-to-event handoff never jumps backwards.
       if (!state.snapshot) return state;
       if (event.sequence <= state.snapshot.sequence) return state;
-      const nextSnapshot = { ...state.snapshot };
+      const nextSnapshot = applyHandEvent(state.snapshot, event);
       const payload = event.payload;
-      if (event.type === "street.revealed" && Array.isArray(payload.board)) {
-        nextSnapshot.board = payload.board as string[];
-        nextSnapshot.street = payload.street as TableSnapshot["street"];
-      }
+      if (event.type === "tournament.started") nextSnapshot.tournament_id = String(payload.tournamentId ?? event.tournamentId);
       if (event.type === "system.status" && (payload.mode === "flybrain" || payload.mode === "simulated")) {
         nextSnapshot.mode = payload.mode;
-      }
-      if (event.type === "cards.dealt" && Array.isArray(payload.players)) {
-        const dealt = payload.players as Array<{ id?: unknown; cards?: unknown; equity?: unknown; chips?: unknown; alive?: unknown; status?: unknown }>;
-        nextSnapshot.players = nextSnapshot.players.map((player) => {
-          const update = dealt.find((item) => String(item.id) === player.id);
-          return update ? { ...player, hole_cards: Array.isArray(update.cards) ? update.cards.map(String) : [], equity: Number(update.equity ?? player.equity), chips: Number(update.chips ?? player.chips), alive: Boolean(update.alive ?? player.alive), status: String(update.status ?? player.status) } : player;
-        });
-      }
-      if (event.type === "actor.thinking" || event.type === "action.committed") {
-        nextSnapshot.current_actor = String(payload.playerId ?? "");
-      }
-      if (event.type === "action.committed") {
-        const playerId = String(payload.playerId ?? "");
-        nextSnapshot.players = nextSnapshot.players.map((player) =>
-          player.id === playerId ? { ...player, status: String(payload.action ?? "watching"), activity: 0.72 } : player,
-        );
-        if (Array.isArray(payload.players)) {
-          const publicPlayers = payload.players as Array<{ id?: unknown; chips?: unknown; alive?: unknown; status?: unknown }>;
-          nextSnapshot.players = nextSnapshot.players.map((player) => {
-            const update = publicPlayers.find((item) => String(item.id) === player.id);
-            return update ? { ...player, chips: Number(update.chips ?? player.chips), alive: Boolean(update.alive ?? player.alive), status: String(update.status ?? player.status) } : player;
-          });
-        }
-        if (typeof payload.pot === "number") nextSnapshot.pot = payload.pot;
-      }
-      if (event.type === "showdown.resolved") {
-        nextSnapshot.street = "showdown";
-        nextSnapshot.current_actor = null;
       }
       if (event.type === "brain.reset") {
         nextSnapshot.street = "intermission";
         nextSnapshot.current_actor = null;
       }
-      if (typeof payload.street === "string") nextSnapshot.street = payload.street as TableSnapshot["street"];
-      if (typeof payload.board !== "undefined" && Array.isArray(payload.board)) nextSnapshot.board = payload.board as string[];
-      nextSnapshot.last_event = humanizeEvent(event);
-      nextSnapshot.sequence = event.sequence;
+      if (["simulation.stopped", "brain.reset", "champion", "tournament.completed"].includes(event.type)) {
+        nextSnapshot.last_event = String(payload.message ?? event.type.replaceAll(".", " "));
+      }
       const playerId = String(payload.playerId ?? "");
       const priorDecision = state.decisions[playerId] ?? { features: {}, legalActions: [], logits: {} };
       const decisions = { ...state.decisions };
@@ -138,19 +111,3 @@ export const useFlyPokerStore = create<FlyPokerStore>((set) => ({
   toggleMuted: () => set((state) => ({ muted: !state.muted })),
   setReducedMotion: (reducedMotion) => set({ reducedMotion }),
 }));
-
-function humanizeEvent(event: EventEnvelope): string {
-  const p = event.payload;
-  if (event.type === "brain.reset") return "Six neural states reinitialized from the last completed hand.";
-  if (event.type === "actor.thinking") return String(p.playerId ?? "A fly") + " is reading the table.";
-  if (event.type === "action.committed") return `${String(p.playerId ?? "A fly")} chooses ${String(p.action ?? "wait")}.`;
-  if (event.type === "street.revealed") return `The ${String(p.street ?? "next")} arrives.`;
-  if (event.type === "showdown.resolved") {
-    const winners = Array.isArray(p.winnerIds) ? p.winnerIds.map(String) : [String(p.winnerId ?? "A fly")];
-    return winners.length > 1 ? `${winners.join(" and ")} split the pot.` : `${winners[0]} takes the pot.`;
-  }
-  if (event.type === "champion") return `${String(p.winnerId ?? "A fly")} claims the table.`;
-  if (event.type === "elimination") return `${String(p.playerId ?? "A fly")} leaves the felt.`;
-  if (event.type === "tournament.completed") return "The tournament is complete. Intermission begins.";
-  return event.type.replaceAll(".", " ");
-}

@@ -104,7 +104,7 @@ def main() -> int:
         check("readout-directory", (readout_dir / "manifest.json").exists(), f"Readout directory: {readout_dir}"),
         check(
             "webgl-assets",
-            all((ROOT / "public" / "models" / filename).exists() for filename in ("spyfly.glb", "table.obj", "table.mtl", "card.obj", "card.mtl", "chip_25.obj", "chip_25.mtl")),
+            all((ROOT / "public" / "models" / filename).exists() for filename in ("spyfly-table.glb", "chair.obj", "table.obj", "card.obj", "chip_25.obj")),
             "Bundled fly, table, card, and chip runtime models",
         ),
     ]

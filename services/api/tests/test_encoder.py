@@ -1,5 +1,11 @@
 from training.encoder import PublicPokerState, encode_state, vectorize_state
-from training.train_readouts import sample_states
+from training.train_readouts import (
+    PERSONALITIES,
+    action_is_legal,
+    clamp_readout_action,
+    personality_targets,
+    sample_states,
+)
 
 
 def test_encoder_accepts_only_own_public_state_and_has_four_named_groups():
@@ -17,7 +23,7 @@ def test_encoder_accepts_only_own_public_state_and_has_four_named_groups():
     pulses = encode_state(state, steps=50)
     assert len(pulses) == 50
     assert set(pulses[-1]) == {"LC10a", "LPLC1", "LPLC2", "LC4"}
-    assert vectorize_state(state).shape == (12,)
+    assert vectorize_state(state).shape == (13,)
 
 
 def test_encoder_bounds_malformed_values():
@@ -56,3 +62,18 @@ def test_teacher_corpus_carries_the_same_public_information_boundary():
     assert all(len(state.own_hole_cards) == 2 for state in states)
     assert all(state.street == "preflop" or len(state.public_board) >= 3 for state in states)
     assert any(state.public_action_history for state in states)
+
+
+def test_teacher_and_personality_labels_are_legal_before_training():
+    states, actions, _ = sample_states(900, 20260921)
+    assert all(action_is_legal(action, state.legal_actions) for state, action in zip(states, actions, strict=True))
+    assert all(("fold" not in state.legal_actions) == (state.pot_odds == 0.0) for state in states)
+    for profile in PERSONALITIES:
+        profile_actions, _ = personality_targets(states, profile)
+        assert all(action_is_legal(action, state.legal_actions) for state, action in zip(states, profile_actions, strict=True))
+
+
+def test_readout_legality_guard_clamps_only_to_available_moves():
+    assert clamp_readout_action("fold", ("check", "raise")) == "check"
+    assert clamp_readout_action("raise", ("fold", "call")) == "call"
+    assert clamp_readout_action("check-call", ("fold", "raise")) == "fold"
