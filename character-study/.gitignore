@@ -1,0 +1,7 @@
+.sound/
+*.blend[0-9]*
+frames/
+proofs/
+look/
+pass2/
+pass3/
