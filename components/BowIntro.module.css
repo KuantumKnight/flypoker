@@ -1,0 +1,258 @@
+html:has(.intro) {
+  overflow: hidden;
+}
+
+.intro {
+  --inset: clamp(14px, 3.5vmin, 48px);
+  --foil: #efc886;
+  --rule: #e9ba718c;
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  isolation: isolate;
+  overflow: hidden;
+  background: #0d0606;
+  color: #fff0d5;
+}
+
+.film,
+.intro::before {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.film {
+  z-index: -2;
+  max-width: 200dvh;
+  margin: auto;
+}
+
+/* Leave the spotlight clear and take the curtains down behind the type. */
+.intro::before {
+  content: "";
+  z-index: -1;
+  background:
+    linear-gradient(to top, #0c0505f5, transparent 17%, transparent 85%, #0c05059c),
+    radial-gradient(ellipse 53% 80%, transparent 29%, #12030452 56%, #0d0606eb 100%);
+}
+
+.frame {
+  position: absolute;
+  inset: var(--inset);
+  border: 1px solid var(--rule);
+  border-top: 0;
+  pointer-events: none;
+  color: var(--foil);
+}
+
+.crest {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  transform: translateY(-50%);
+}
+
+.crest::before, .crest::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+.crest svg {
+  width: clamp(24px, 4.6vmin, 56px);
+  height: auto;
+}
+
+.corner {
+  position: absolute;
+  width: clamp(38px, 9vmin, 104px);
+  opacity: .85;
+}
+
+.corner:nth-of-type(1) { top: 0; left: 0; }
+.corner:nth-of-type(2) { top: 0; right: 0; transform: scaleX(-1); }
+.corner:nth-of-type(3) { bottom: 0; right: 0; transform: rotate(180deg); }
+.corner:nth-of-type(4) { bottom: 0; left: 0; transform: scaleY(-1); }
+
+.progress {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  transform: scaleX(0);
+  transform-origin: left;
+  background: var(--foil);
+  transition: transform 250ms linear;
+}
+
+.title {
+  position: absolute;
+  top: 48%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(100%, 205dvh);
+  display: grid;
+  /* Reserve the middle of the stage for the wings and outstretched hand. */
+  grid-template-columns: calc(50% - 24dvh) calc(50% - 28dvh);
+  justify-content: space-between;
+  text-align: center;
+  font: 500 min(21dvh, calc(18vw - 14.5dvh)) / 1.2 "Libre Bodoni", Georgia, serif;
+  letter-spacing: -.025em;
+  pointer-events: none;
+}
+
+.title span, .title i {
+  /* Leave space for the Bodoni descender inside the foil fill. */
+  padding-bottom: .1em;
+  margin-bottom: -.1em;
+  filter: drop-shadow(0 .02em #551d0e) drop-shadow(0 .04em .12em #160603b3);
+  background: linear-gradient(#fffdf1 15%, #ffe4bb 80%);
+  background-clip: text;
+  color: transparent;
+}
+
+.title i {
+  padding-right: .08em;
+  letter-spacing: -.05em;
+  background-image: linear-gradient(#ffe6ab 15%, #e0a458 81%);
+}
+
+.tagline { display: contents; }
+
+.tagline small {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1.1em;
+  margin-top: 2.2em;
+  font: 600 clamp(10px, min(.85vw, 1.7dvh), 16px) / 1.4 "Public Sans", sans-serif;
+  color: var(--foil);
+  text-transform: uppercase;
+  letter-spacing: .31em;
+  text-shadow: 0 1px 4px #180505;
+}
+
+.tagline small::before, .tagline small::after {
+  content: "";
+  height: 1px;
+  width: min(3.25vw, 72px);
+  background: currentColor;
+}
+
+.controls {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  inset: auto calc(2.5 * var(--inset) + 8px) calc(var(--inset) + 1.4vmin);
+}
+
+.controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  transition: color 150ms ease, transform 150ms var(--ease-out);
+}
+
+.controls svg { width: 18px; height: 18px; }
+
+.controls .skip {
+  margin-left: auto;
+  padding-inline: min(10px, 2vw);
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.skip svg { width: 15px; height: 15px; }
+.controls button:focus-visible { outline: 2px solid var(--foil); outline-offset: 2px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .controls button:hover { color: var(--foil); transform: translateY(-2px); }
+}
+
+.controls button:active { transform: scale(.95); }
+
+.ending { animation: reveal 500ms cubic-bezier(.77, 0, .175, 1) both; }
+.ending .title, .ending .controls, .ending .frame { animation: reveal 200ms var(--ease-out) both; }
+
+@keyframes reveal {
+  to { opacity: 0; }
+}
+
+@media (min-aspect-ratio: 2/1) {
+  .film { mask-image: linear-gradient(to right, transparent, black 16% 84%, transparent); }
+}
+
+/* On a narrow stage the billing moves above the hat, keeping both hands in view. */
+@media (max-aspect-ratio: 6/5) {
+  .intro { --stage: min(76dvh, 132vw); }
+  .film {
+    top: 55%;
+    bottom: auto;
+    height: var(--stage);
+    object-position: 50.6% center;
+    transform: translateY(-50%);
+    mask-image: linear-gradient(transparent, #0002 3%, black 13% 86%, #0003 97%, transparent);
+  }
+  .intro::before {
+    background: radial-gradient(ellipse 80% 57% at 50% 54%, transparent 48%, #19050899 92%, #0d0606);
+  }
+  .title {
+    top: calc((55% - var(--stage) / 2 + var(--inset)) / 2 + 1dvh);
+    font-size: min(17.5vw, 9.5dvh);
+    grid-template-columns: auto auto;
+    width: auto;
+    column-gap: .1em;
+  }
+  .title i { padding-inline: .075em; }
+  .tagline { display: none; }
+}
+
+@media (max-height: 500px), (max-aspect-ratio: 7/5) {
+  .tagline small { margin-top: 1.5em; letter-spacing: .18em; }
+  .tagline small::before, .tagline small::after { width: 2vw; }
+}
+
+@media (max-height: 500px) {
+  .controls { bottom: var(--inset); }
+}
+
+@media (max-width: 640px) and (min-aspect-ratio: 6/5) {
+  .tagline small::before, .tagline small::after { display: none; }
+}
+
+@media (min-width: 360px) and (max-aspect-ratio: 10/19) {
+  .tagline {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin-top: .26em;
+  }
+
+  .tagline small { margin: 0; white-space: nowrap; }
+  .tagline small::before, .tagline small::after { width: 7vw; }
+  .tagline small:last-child::before { display: none; }
+  .tagline small:first-child::after { width: 4px; height: 4px; transform: rotate(45deg); }
+}
+
+@media (forced-colors: active) {
+  .title span, .title i { color: CanvasText; filter: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro { display: none; }
+}

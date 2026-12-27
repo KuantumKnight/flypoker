@@ -1,8 +1,9 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Camera, Eye, Info, Play, Square } from "lucide-react";
+import BowIntro from "@/components/BowIntro";
 import { Masthead, TableView } from "@/components/TableView";
 import { openingHand } from "@/lib/recordings";
 import { useFlyPokerStore } from "@/lib/store";
@@ -19,6 +20,8 @@ function normalizeSimulationStatus(status: unknown): SimulationStatus {
 }
 
 export default function Home() {
+  const [opening, setOpening] = useState(true);
+  const enterRoom = useCallback(() => setOpening(false), []);
   const [offlineReplay, setOfflineReplay] = useState(false);
   const [checkingConnection, setCheckingConnection] = useState(false);
   const [connectionCheck, setConnectionCheck] = useState<ConnectionCheckResult | null>(null);
@@ -224,8 +227,9 @@ export default function Home() {
     : simulationStatus === "loading" ? "Connecting" : simulationStatus === "live"
       ? connected ? live?.mode === "simulated" ? "Development simulation" : "Live table" : "Reconnecting"
       : "Starting";
-  return (
-    <main className={`app-shell poker-room ${cleanCinema ? "cinema-mode" : ""}`}>
+  return <>
+    {opening && <BowIntro onFinish={enterRoom} />}
+    <main inert={opening} className={`app-shell poker-room ${cleanCinema ? "cinema-mode" : ""}`}>
       <Masthead status={status} slug={offlineReplay ? openingHand : undefined} live={!!live && connected && simulationStatus === "live"} controls={
         simulationControlsEnabled && <div className="simulation-control-wrap">
           <button className={`simulation-control-button ${simulationStatus === "live" ? "is-running" : ""}`}
@@ -270,7 +274,7 @@ export default function Home() {
         <a href="/research">Model card ↗</a>
       </footer>
     </main>
-  );
+  </>;
 }
 
 type ConnectionCheckLine = { ok: boolean; detail: string };

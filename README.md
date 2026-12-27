@@ -16,7 +16,12 @@ npm ci
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000) and select **Play hand**. Switch
+Open [localhost:3000](http://localhost:3000). The table loads while
+[The Bow](character-study/README.md) plays. The seven-second intro starts
+muted. Select **Skip intro** or press **Escape** to go straight to the table.
+Reduced motion and direct replay links bypass the film.
+
+Select **Play hand** to start the recording. Switch
 between broadcast, overhead and macro views, drag to orbit or hide the hole
 cards. Audio starts muted. Use the timeline or open **Hand history** to jump
 to a decision. At showdown the table shows the gross award and the net change

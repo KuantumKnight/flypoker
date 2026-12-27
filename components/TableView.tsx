@@ -14,13 +14,17 @@ const CasinoScene = dynamic(() => import("./CasinoScene"), {
   ssr: false, loading: () => <div className="scene-loading">Lighting the felt…</div>,
 });
 
+export function WingedSpade() {
+  return <svg width="46" height="38" viewBox="0 0 64 52" fill="currentColor" aria-hidden>
+    <path d="M32 3C26 15 15 19 15 29a9 9 0 0 0 15 7c-1 4-3 8-7 11h18c-4-3-6-7-7-11a9 9 0 0 0 15-7C49 19 38 15 32 3Z" />
+    <path d="M22 14 1 9c1 4 6 9 15 11l-12-1c3 5 7 7 9 7l9-12Zm20 0 21-5c-1 4-6 9-15 11l12-1c-3 5-7 7-9 7l-9-12Z" />
+  </svg>;
+}
+
 export function Masthead({ status, live, controls, slug }: { status: string; live?: boolean; controls?: ReactNode; slug?: string }) {
   return <header className="masthead">
     <Link className="wordmark" href="/" aria-label="Fly Poker home">
-      <svg width="46" height="38" viewBox="0 0 64 52" fill="currentColor" aria-hidden>
-        <path d="M32 3C26 15 15 19 15 29a9 9 0 0 0 15 7c-1 4-3 8-7 11h18c-4-3-6-7-7-11a9 9 0 0 0 15-7C49 19 38 15 32 3Z" />
-        <path d="M22 14 1 9c1 4 6 9 15 11l-12-1c3 5 7 7 9 7l9-12Zm20 0 21-5c-1 4-6 9-15 11l12-1c-3 5-7 7-9 7l-9-12Z" />
-      </svg>
+      <WingedSpade />
       <span>Fly <i>Poker</i></span>
     </Link>
     <div className="broadcast-status"><span className={live ? "live-dot online" : "live-dot"} />
